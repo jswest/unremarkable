@@ -1,0 +1,34 @@
+# land config — copy to `.claude/ship.toml` (one level up from this skill dir)
+# and commit it. `/land config` will detect + propose these for you on first run;
+# this file is the hand-edit reference. Every repo-specific value `/land` needs
+# lives here — the pressed SKILL.md reads from it and hard-codes nothing.
+
+base_branch       = "main"                          # ultimate promotion target / default --onto
+branch_prefix     = "omnibus"                       # omnibus branch stem
+worktree_pattern  = "../{repo}-issue-{n}-{slug}"    # sibling, never nested
+
+test_cmd          = "uv run pytest"                 # "" = no suite (rare; warn)
+test_source_globs = ["*.py", "pyproject.toml"]      # a diff touching any of these is "test-affecting"
+auto_skip_globs   = ["*.md", "docs/**", "*.html", "*.css", "*.ts"]  # diff wholly within these → tests auto-skip
+
+architecture_doc  = "ARCHITECTURE.md"               # current-state doc swept before promotion ("" = none)
+decisions_dir     = "docs/decisions"                # "" = project keeps no decision log
+decisions_index   = "docs/decisions/README.md"      # "" = no newest-first index to maintain
+
+# Free text injected VERBATIM into every player prompt AND the director's own
+# work — the repo's redline. "" = none.
+#   e.g. "Tests run on checked-in fixtures only. Probe the live site once, by hand,
+#         then turn it into a fixture — never a network-touching test."
+guardrails        = ""
+guard_hook        = ".claude/hooks/guard-main-write.sh"  # detected; informational only
+
+player_tier       = "cheap"                         # default model tier for players: "cheap" | "strong"
+max_critic_passes = 3                               # critic → triage loop cap before parking
+
+# Optional feature block — present ⇒ `--with-playwright` is available; absent ⇒
+# the flag is unknown and ignored. (Keep this table LAST: in TOML every bare key
+# after a [table] header belongs to that table.)
+# [playwright]
+# frontend_glob = "web/**"                          # --with-playwright fires only if a player's diff touches this
+# dev_server    = "npm run dev"                     # how to launch the dev server in the worktree
+# url           = "http://localhost:3000"           # where to point the browser
