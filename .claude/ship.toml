@@ -1,0 +1,13 @@
+base_branch       = "main"
+branch_prefix     = "omnibus"
+worktree_pattern  = "../{repo}-issue-{n}-{slug}"
+test_cmd          = ""
+test_source_globs = []
+auto_skip_globs   = ["*.md", "docs/**"]
+architecture_doc  = ""
+decisions_dir     = ""
+decisions_index   = ""
+guardrails        = "Never contact the tablet (10.11.99.1, SSH or HTTP); only the human-attended director session may. Work from sample files. Don't copy or import GPL/AGPL code (remarks, Obsidian plugins, PyMuPDF). Local Ollama models only. No tests. No speculative guards. Invented sample content only."
+guard_hook        = ""
+player_tier       = "cheap"
+max_critic_passes = 3
