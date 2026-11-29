@@ -9,7 +9,7 @@ import io
 import json
 import re
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -36,25 +36,14 @@ class InkRecord:
     """What was last written for one block; the engine stores these, keyed by block ID."""
 
     tool: str
-    strokes_hash: str
     text: str
-
-
-@dataclass
-class InkConflict:
-    """Strokes changed after a hand correction: the corrected block stays, beside the new transcription."""
-
-    corrected_block_id: str
-    corrected_text: str
-    new_block_id: str
-    new_text: str
 
 
 @dataclass
 class InkPlacement:
     markdown: str
     records: dict[str, InkRecord]
-    conflicts: list[InkConflict] = field(default_factory=list)
+    conflicts: list[str]  # IDs of blocks corrected by hand whose strokes then changed; kept beside the new ones
 
 
 @dataclass
@@ -70,11 +59,7 @@ class _Slot:
     tool: str
     line_index: int | None
     groups: list[InkGroup]
-    strokes_hash: str
-
-    @property
-    def block_id(self) -> str:
-        return f"ink-{self.strokes_hash[:8]}"
+    block_id: str
 
 
 def transcribe_image(image: Image.Image, model: str) -> str:
@@ -117,7 +102,7 @@ def place_ink(
                     line_index = max(line_index, last_frontmatter_line)
                 groups_by_slot.setdefault((page_index, line_index, group.tool), []).append(group)
     slots = [
-        _Slot(tool, line_index, slot_groups, _strokes_hash(slot_groups))
+        _Slot(tool, line_index, slot_groups, _block_id(slot_groups))
         for (_, line_index, tool), slot_groups in groups_by_slot.items()
     ]
     current_ids = {slot.block_id for slot in slots}
@@ -142,14 +127,14 @@ def place_ink(
                 text = transcribe_image(render_strokes(slot.groups), model)
             current = _Block(slot.block_id, text)
             blocks.insert(blocks.index(outdated[-1]) + 1 if outdated else len(blocks), current)
-            records[slot.block_id] = InkRecord(slot.tool, slot.strokes_hash, text)
+            records[slot.block_id] = InkRecord(slot.tool, text)
 
         for block in outdated:
             if block.text == records[block.id].text:
                 blocks.remove(block)
                 del records[block.id]
             else:
-                conflicts.append(InkConflict(block.id, block.text, current.id, current.text))
+                conflicts.append(block.id)
     return InkPlacement(_join_blocks(plain_lines, blocks_after), records, conflicts)
 
 
@@ -184,12 +169,12 @@ def _show_model(model: str) -> dict:
         return json.load(response)
 
 
-def _strokes_hash(groups: list[InkGroup]) -> str:
+def _block_id(groups: list[InkGroup]) -> str:
     digest = hashlib.sha256()
     for group in groups:
         for line in group.lines:
             digest.update(repr([(round(point.x, 1), round(point.y, 1)) for point in line.points]).encode())
-    return digest.hexdigest()
+    return f"ink-{digest.hexdigest()[:8]}"
 
 
 def _take_block(slot: _Slot, blocks_after: dict[int, list[_Block]], last_line: int) -> _Block | None:

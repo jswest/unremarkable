@@ -239,8 +239,8 @@ class VaultSync:
             record.ink if record else {},
             self.vault.path,
         )
-        for conflict in placement.conflicts:
-            self._report(path, f"handwriting changed after you corrected ^{conflict.corrected_block_id}; kept both")
+        for block_id in placement.conflicts:
+            self._report(path, f"handwriting changed after you corrected ^{block_id}; kept both")
         return placement.markdown, placement.records
 
     def _create_notebook(self, path: Path, markdown: str) -> None:
@@ -299,7 +299,7 @@ class VaultSync:
         pdf = (self.vault.path / path).read_bytes()
         record = self.state.pdfs.get(path.as_posix())
         if record is None:
-            record = self._claim_pdf(path, pdf)
+            record = self._claim_pdf(vault_file)
             if record is None:
                 self._create_pdf(path, pdf, vault_file.content_hash, path.stem)
                 return
@@ -360,22 +360,23 @@ class VaultSync:
                 return document_id
         return None
 
-    def _claim_pdf(self, path: Path, pdf: bytes) -> PdfRecord | None:
+    def _claim_pdf(self, vault_file: VaultFile) -> PdfRecord | None:
         """A tablet PDF that an earlier sync sent but didn't record."""
         for document_id, file_type in self.unclaimed_types.items():
-            if file_type == "pdf" and self.document_folders[document_id] == path.parent:
-                if (self._pull(document_id) / f"{document_id}.pdf").read_bytes() == pdf:
+            if file_type == "pdf" and self.document_folders[document_id] == vault_file.relative_path.parent:
+                pdf = (self._pull(document_id) / f"{document_id}.pdf").read_bytes()
+                if hashlib.sha256(pdf).hexdigest() == vault_file.content_hash:
                     del self.unclaimed_types[document_id]
                     self.needs_restart = True
                     copy_stem = _file_name(self.documents[document_id].name)
-                    return PdfRecord(document_id, 0, hashlib.sha256(pdf).hexdigest(), "", copy_stem)
+                    return PdfRecord(document_id, 0, vault_file.content_hash, "", copy_stem)
         return None
 
     def _report_missing_from_vault(self, vault_paths: set[str]) -> None:
         for records in (self.state.notes, self.state.pdfs):
             for path in [path for path in records if path not in vault_paths]:
                 if records[path].document_id in self.documents:
-                    self._report(path, "missing from the vault (deleted, moved or ignored); left on the tablet")
+                    self._report(Path(path), "missing from the vault (deleted, moved or ignored); left on the tablet")
                 else:
                     del records[path]
 
@@ -434,7 +435,7 @@ class VaultSync:
             candidate = next(numbered)
         return candidate
 
-    def _report(self, path: Path | str, what: str) -> None:
+    def _report(self, path: Path, what: str) -> None:
         self.outcomes.append(Outcome(self.vault.tablet_folder, str(path), what))
 
 
