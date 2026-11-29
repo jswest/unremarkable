@@ -430,7 +430,7 @@ class VaultSync:
     def _unused_path(self, path: Path) -> Path:
         numbered = (path.with_stem(f"{path.stem} {number}") for number in count(2))
         candidate = path
-        while (self.vault.path / candidate).exists():
+        while (self.vault.path / candidate).exists() or candidate.as_posix() in self.state.notes:
             candidate = next(numbered)
         return candidate
 
