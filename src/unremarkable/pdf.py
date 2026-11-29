@@ -46,9 +46,7 @@ def has_annotations(content_path: Path) -> bool:
 
 
 def _read_pages(content_path: Path) -> list[tuple[dict, SceneTree | None]]:
-    content = json.loads(content_path.read_text(encoding="utf-8"))
-    # A PDF this package wrote has no page list until the tablet first opens it.
-    pages = content["cPages"]["pages"] if "cPages" in content else []
+    pages = json.loads(content_path.read_text(encoding="utf-8"))["cPages"]["pages"]
     return [(page, _read_scene(content_path.with_suffix("") / f"{page['id']}.rm")) for page in pages]
 
 
