@@ -80,7 +80,7 @@ def transcribe_image(image: Image.Image, model: str) -> str:
     _refuse_cloud_model(model)
     png = io.BytesIO()
     image.save(png, format="PNG")
-    response = ollama.Client(host=OLLAMA_URL).chat(
+    response = ollama.Client(host=OLLAMA_URL, trust_env=False).chat(
         model=model,
         messages=[{"role": "user", "content": PROMPT, "images": [png.getvalue()]}],
         options={"temperature": 0},
@@ -174,7 +174,8 @@ def _show_model(model: str) -> dict:
     request = urllib.request.Request(
         f"{OLLAMA_URL}/api/show", json.dumps({"model": model}).encode(), {"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(request) as response:
+    without_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with without_proxy.open(request) as response:
         return json.load(response)
 
 

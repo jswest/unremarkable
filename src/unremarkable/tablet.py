@@ -131,7 +131,8 @@ cd /; rm -rf {staging_dir}""",
 
     def export_pdf(self, document_id: str) -> bytes:
         """The tablet's own annotated PDF, from the USB web interface."""
-        with urllib.request.urlopen(f"http://{self.host}/download/{document_id}/pdf") as response:
+        without_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with without_proxy.open(f"http://{self.host}/download/{document_id}/pdf") as response:
             return response.read()
 
 
