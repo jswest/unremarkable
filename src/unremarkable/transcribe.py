@@ -10,6 +10,7 @@ import json
 import re
 import urllib.request
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import ollama
@@ -61,6 +62,20 @@ class _Block:
     text: str
 
 
+@dataclass
+class _Slot:
+    """The ink of one tool beside one paragraph, which gets one block."""
+
+    tool: str
+    line_index: int | None
+    groups: list[InkGroup]
+    strokes_hash: str
+
+    @property
+    def block_id(self) -> str:
+        return f"ink-{self.strokes_hash[:8]}"
+
+
 def transcribe_image(image: Image.Image, model: str) -> str:
     _refuse_cloud_model(model)
     png = io.BytesIO()
@@ -77,44 +92,53 @@ def transcribe_image(image: Image.Image, model: str) -> str:
 
 def place_ink(
     markdown: str,
-    groups: list[InkGroup],
+    groups_by_page: list[list[InkGroup]],
     pen_mode: str,
     pencil_mode: str,
     model: str,
     records: dict[str, InkRecord],
     vault_path: Path,
 ) -> InkPlacement:
-    """Add a block after each paragraph that has pen or pencil ink, per the modes (text, image or ignore)."""
+    """Put a block after each paragraph that has pen or pencil ink, per the modes (text, image or ignore).
+
+    A group's paragraph_index is a line of the Markdown without its blocks. Known blocks move to their
+    ink's line; ink with no paragraph leaves its block where it is, or puts a new one at the end.
+    """
     modes = {"pen": pen_mode, "pencil": pencil_mode}
     plain_lines, blocks_after = _split_blocks(markdown)
-    # rmscene's paragraph count skips an empty first paragraph, so it is one behind the line index
-    line_offset = 1 if plain_lines[0] == "" else 0
-    slots: dict[tuple[int, str], list[InkGroup]] = {}
-    for group in groups:
-        if modes.get(group.tool, "ignore") != "ignore":
-            line_index = len(plain_lines) - 1 if group.paragraph_index is None else group.paragraph_index + line_offset
-            slots.setdefault((line_index, group.tool), []).append(group)
+    groups_by_slot: dict[tuple[int, int | None, str], list[InkGroup]] = {}
+    for page_index, groups in enumerate(groups_by_page):
+        for group in groups:
+            if modes.get(group.tool, "ignore") != "ignore":
+                groups_by_slot.setdefault((page_index, group.paragraph_index, group.tool), []).append(group)
+    slots = [
+        _Slot(tool, line_index, slot_groups, _strokes_hash(slot_groups))
+        for (_, line_index, tool), slot_groups in groups_by_slot.items()
+    ]
+    current_ids = {slot.block_id for slot in slots}
 
     records = dict(records)
     conflicts = []
-    for (line_index, tool), slot_groups in slots.items():
-        blocks = blocks_after.setdefault(line_index, [])
-        strokes_hash = _strokes_hash(slot_groups)
-        block_id = f"ink-{strokes_hash[:8]}"
-        current = next((block for block in blocks if block.id == block_id), None)
+    for slot in slots:
+        current = _take_block(slot, blocks_after, last_line=len(plain_lines) - 1)
+        blocks = blocks_after.setdefault(slot.line_index, [])
+        outdated = [
+            block
+            for block in blocks
+            if block.id not in current_ids and block.id in records and records[block.id].tool == slot.tool
+        ]
         if current is None:
-            if modes[tool] == "image":
-                image_path = vault_path / GENERATED_FOLDER / f"{block_id}.png"
+            if modes[slot.tool] == "image":
+                image_path = vault_path / GENERATED_FOLDER / f"{slot.block_id}.png"
                 image_path.parent.mkdir(exist_ok=True)
-                render_strokes(slot_groups).save(image_path)
-                text = f"![[{GENERATED_FOLDER}/{block_id}.png]]"
+                render_strokes(slot.groups).save(image_path)
+                text = f"![[{GENERATED_FOLDER}/{slot.block_id}.png]]"
             else:
-                text = transcribe_image(render_strokes(slot_groups), model)
-            current = _Block(block_id, text)
-            blocks.append(current)
-            records[block_id] = InkRecord(tool, strokes_hash, text)
+                text = transcribe_image(render_strokes(slot.groups), model)
+            current = _Block(slot.block_id, text)
+            blocks.insert(blocks.index(outdated[-1]) + 1 if outdated else len(blocks), current)
+            records[slot.block_id] = InkRecord(slot.tool, slot.strokes_hash, text)
 
-        outdated = [b for b in blocks if b.id != block_id and b.id in records and records[b.id].tool == tool]
         for block in outdated:
             if block.text == records[block.id].text:
                 blocks.remove(block)
@@ -126,6 +150,18 @@ def place_ink(
 
 def strip_ink_blocks(markdown: str) -> str:
     return "\n".join(_split_blocks(markdown)[0])
+
+
+def carry_ink_blocks(markdown: str, new_plain_markdown: str) -> str:
+    """The new Markdown, which has no blocks, with the old Markdown's blocks after the lines they followed."""
+    old_lines, blocks_after = _split_blocks(markdown)
+    new_lines = new_plain_markdown.split("\n")
+    carried: dict[int, list[_Block]] = {}
+    for _, old_start, old_end, start, end in SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
+        for old_index in range(old_start, old_end):
+            new_index = max(min(start + old_index - old_start, end - 1), 0)
+            carried.setdefault(new_index, []).extend(blocks_after.get(old_index, []))
+    return _join_blocks(new_lines, carried)
 
 
 def _refuse_cloud_model(model: str) -> None:
@@ -150,9 +186,30 @@ def _strokes_hash(groups: list[InkGroup]) -> str:
     return digest.hexdigest()
 
 
+def _take_block(slot: _Slot, blocks_after: dict[int, list[_Block]], last_line: int) -> _Block | None:
+    """Move the slot's block, if there is one, to the slot's line; a slot with no line takes its block's."""
+    for line_index, blocks in blocks_after.items():
+        for block in blocks:
+            if block.id == slot.block_id:
+                if slot.line_index is None:
+                    slot.line_index = line_index
+                elif slot.line_index != line_index:
+                    blocks.remove(block)
+                    blocks_after.setdefault(slot.line_index, []).append(block)
+                return block
+    if slot.line_index is None:
+        slot.line_index = last_line
+    return None
+
+
 def _split_blocks(markdown: str) -> tuple[list[str], dict[int, list[_Block]]]:
     """The Markdown without its blocks, and the blocks keyed by the index of the line they follow."""
     lines = markdown.split("\n")
+    if not markdown.startswith("\n\n"):
+        # A note of handwriting alone starts with a block after one empty line; blank lines there are easily deleted.
+        lines_without_blanks = markdown.lstrip("\n").split("\n")
+        if _block_end(["", *lines_without_blanks], 0):
+            lines = ["", "", *lines_without_blanks]
     plain_lines: list[str] = []
     blocks_after: dict[int, list[_Block]] = {}
     index = 0
