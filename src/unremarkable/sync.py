@@ -78,15 +78,16 @@ def sync(config: Config, tablet: Tablet, force_pull: bool = False) -> list[Outco
     state: State = load_state(stored_state) if stored_state else {}
     entries = tablet.list_entries()
     vault_syncs = []
-    with TemporaryDirectory() as pulled_dir:
-        for vault in config.vaults:
-            vault_state = state.setdefault(vault.tablet_folder, VaultState())
-            vault_sync = VaultSync(config, vault, vault_state, tablet, entries, Path(pulled_dir), force_pull)
-            vault_sync.run()
-            vault_syncs.append(vault_sync)
-
-    if any(vault_sync.needs_restart for vault_sync in vault_syncs):
-        tablet.restart_xochitl()
+    try:
+        with TemporaryDirectory() as pulled_dir:
+            for vault in config.vaults:
+                vault_state = state.setdefault(vault.tablet_folder, VaultState())
+                vault_sync = VaultSync(config, vault, vault_state, tablet, entries, Path(pulled_dir), force_pull)
+                vault_syncs.append(vault_sync)
+                vault_sync.run()
+    finally:
+        if any(vault_sync.needs_restart for vault_sync in vault_syncs):
+            tablet.restart_xochitl()
     # Last, so that after a crash the next sync compares both sides again instead of trusting a half-finished one.
     new_state = dump_state(state)
     if new_state != stored_state:
