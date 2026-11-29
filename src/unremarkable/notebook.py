@@ -263,13 +263,18 @@ def apply_format_code(text_format: Format, code: int) -> Format:
     return text_format._replace(**changes.get(code, {}))
 
 
-def format_codes_between(old: Format, new: Format) -> list[int]:
-    codes = []
-    if new.bold != old.bold:
-        codes.append(BOLD_ON if new.bold else BOLD_OFF)
-    if new.italic != old.italic:
-        codes.append(ITALIC_ON if new.italic else ITALIC_OFF)
-    return codes
+def format_spans(formats: list[Format]) -> Iterator[tuple[int, int, int]]:
+    """Each stretch of bold or italic characters: its on code (the off code is one more), start and end."""
+    for on_code, is_formatted in (
+        (BOLD_ON, [text_format.bold for text_format in formats]),
+        (ITALIC_ON, [text_format.italic for text_format in formats]),
+    ):
+        position = 0
+        for formatted, run in groupby(is_formatted):
+            start = position
+            position += len(list(run))
+            if formatted:
+                yield on_code, start, position
 
 
 def frontmatter_length(lines: list[str]) -> int:
@@ -403,11 +408,11 @@ def _scene_info() -> SceneInfo:
 
 
 def _build_text(paragraphs: list[Paragraph]) -> Text:
-    spans = []
+    text = "\n".join(paragraph.text for paragraph in paragraphs)
+    formats = []
     for paragraph in paragraphs:
-        spans += [Span("\n"), *paragraph.spans]
-    values = _text_values(_merge_spans(spans[1:]))
-    text = "".join(value for value in values if isinstance(value, str))
+        formats += [Format(span.bold, span.italic) for span in paragraph.spans for _ in span.text]
+        formats.append(Format())  # the newline
 
     first_number = 16
     new_numbers = count(first_number + len(text))
@@ -415,16 +420,20 @@ def _build_text(paragraphs: list[Paragraph]) -> Text:
     def character_id(position: int) -> CrdtId:
         return CrdtId(1, first_number + position) if 0 <= position < len(text) else END_MARKER
 
-    # The tablet shows a format code only if it is newer than the characters on both sides and is linked to them.
-    items = []
-    position = 0
-    for value in values:
-        left_id = character_id(position - 1)
-        if isinstance(value, int):
-            items.append(CrdtSequenceItem(CrdtId(1, next(new_numbers)), left_id, character_id(position), 0, value))
-        else:
-            items.append(CrdtSequenceItem(character_id(position), left_id, END_MARKER, 0, value))
-            position += len(value)
+    # The tablet shows a span only if its codes are newer than the text, linked to the characters on both sides,
+    # and numbered one after the other.
+    codes = []
+    for on_code, start, end in format_spans(formats):
+        for position, code in ((start, on_code), (end, on_code + 1)):
+            code_id = CrdtId(1, next(new_numbers))
+            item = CrdtSequenceItem(code_id, character_id(position - 1), character_id(position), 0, code)
+            codes.append((position, item))
+    run_starts = sorted({0, *(position for position, _ in codes)} - {len(text)})
+    runs = [
+        (start, CrdtSequenceItem(character_id(start), character_id(start - 1), END_MARKER, 0, text[start:end]))
+        for start, end in zip(run_starts, [*run_starts[1:], len(text)])
+    ]
+    items = [item for _, item in sorted(codes + runs, key=lambda positioned: positioned[0])]
 
     newline_ids = [character_id(position) for position, character in enumerate(text) if character == "\n"]
     styles = {
@@ -432,15 +441,3 @@ def _build_text(paragraphs: list[Paragraph]) -> Text:
         for paragraph_id, paragraph in zip([END_MARKER, *newline_ids], paragraphs)
     }
     return Text(CrdtSequence(items), styles, pos_x=-TEXT_WIDTH / 2, pos_y=TEXT_TOP, width=TEXT_WIDTH)
-
-
-def _text_values(spans: tuple[Span, ...]) -> list[str | int]:
-    values = []
-    text_format = Format()
-    for span in (*spans, Span("")):
-        span_format = Format(span.bold, span.italic)
-        values += format_codes_between(text_format, span_format)
-        if span.text:
-            values.append(span.text)
-        text_format = span_format
-    return values

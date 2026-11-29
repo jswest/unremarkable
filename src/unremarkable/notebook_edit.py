@@ -28,7 +28,7 @@ from unremarkable.notebook import (
     Paragraph,
     apply_format_code,
     characters_in_order,
-    format_codes_between,
+    format_spans,
     markdown_to_paragraphs,
     page_to_paragraphs,
 )
@@ -201,85 +201,83 @@ def _merge(
     old_items: list[CrdtSequenceItem[str | int]], wanted_characters: list[Character], new_ids: Iterator[CrdtId]
 ) -> list[CrdtSequenceItem[str | int]]:
     """Insert what is wanted among the old items, and mark as deleted what isn't."""
+    merged = _merge_text(old_items, wanted_characters, new_ids)
+    old_ids = {item.item_id for item in old_items}
+    text_ids = [item.item_id for item in merged if isinstance(item.value, str) and item.value]
+
+    codes = {}
+    text_before = 0
+    for item in merged:
+        if isinstance(item.value, str) and item.value:
+            text_before += 1
+        # Nothing would order an old format code and new text in the same place.
+        elif isinstance(item.value, int) and (text_before == 0 or text_ids[text_before - 1] in old_ids):
+            codes[item.item_id] = item.value, text_before
+    pairs = {}
+    for code_id, (code, start) in codes.items():
+        next_id = CrdtId(code_id.part1, code_id.part2 + 1)
+        next_code, end = codes.get(next_id, (None, 0))
+        if next_code == code + 1:
+            pairs[code, start, end] = code_id, next_id
+
+    # The tablet shows a span only if its codes are newer than the text, linked to the characters on both sides,
+    # and numbered one after the other.
+    kept_code_ids = set()
+    new_codes = {}
+    for span in format_spans([character.format for character in wanted_characters]):
+        if span in pairs:
+            kept_code_ids.update(pairs[span])
+            continue
+        on_code, start, end = span
+        for position, code in ((start, on_code), (end, on_code + 1)):
+            left_id = text_ids[position - 1] if position > 0 else END_MARKER
+            right_id = text_ids[position] if position < len(text_ids) else END_MARKER
+            item = CrdtSequenceItem(next(new_ids), left_id, right_id, 0, code)
+            new_codes.setdefault(position, []).append(item)
+
+    with_codes = new_codes.get(0, [])
+    text_before = 0
+    for item in merged:
+        is_unwanted_code = isinstance(item.value, int) and item.item_id not in kept_code_ids
+        with_codes.append(_deleted(item) if is_unwanted_code else item)
+        if isinstance(item.value, str) and item.value:
+            text_before += 1
+            with_codes += new_codes.get(text_before, [])
+    return with_codes
+
+
+def _merge_text(
+    old_items: list[CrdtSequenceItem[str | int]], wanted_characters: list[Character], new_ids: Iterator[CrdtId]
+) -> list[CrdtSequenceItem[str | int]]:
+    """Insert and delete characters, leaving every format code.
+
+    New text is linked to text, and to deleted items and format codes only where other items already are.
+    """
+    linked_ids = {linked_id for item in old_items for linked_id in (item.left_id, item.right_id)}
+    right_ids = [END_MARKER]
+    for item in reversed(old_items):
+        is_text = isinstance(item.value, str) and item.value
+        right_ids.append(item.item_id if is_text or item.item_id in linked_ids else right_ids[-1])
+    right_ids.reverse()
+
     position_of = {item.item_id: position for position, item in enumerate(old_items)}
     merged = []
     position = 0
-    text_format = Format()
 
-    def insert(value: str | int) -> None:
-        merged.append(CrdtSequenceItem(None, END_MARKER, END_MARKER, 0, value))
-
-    def advance(next_position: int, wanted_format: Format) -> None:
-        nonlocal position, text_format
+    def pass_to(next_position: int) -> None:
         passed = old_items[position:next_position]
-        position = next_position
-        format_after_passed = text_format
-        for item in passed:
-            if isinstance(item.value, int):
-                format_after_passed = apply_format_code(format_after_passed, item.value)
-        # Nothing would order an old format code and new text in the same place.
-        follows_new_text = bool(merged) and merged[-1].item_id is None
-        keeps_format_codes = format_after_passed == wanted_format and not follows_new_text
-        if keeps_format_codes:
-            text_format = wanted_format
-        for item in passed:
-            is_kept = isinstance(item.value, int) and keeps_format_codes
-            merged.append(item if is_kept else _deleted(item))
-
-        for code in format_codes_between(text_format, wanted_format):
-            insert(code)
-        text_format = wanted_format
+        merged.extend(item if isinstance(item.value, int) else _deleted(item) for item in passed)
 
     for character in wanted_characters:
         if character.item:
-            advance(position_of[character.item.item_id], character.format)
+            pass_to(position_of[character.item.item_id])
+            position = position_of[character.item.item_id] + 1
             merged.append(character.item)
-            position += 1
         else:
-            advance(position, character.format)
-            insert(character.value)
-    advance(len(old_items), Format())
-
-    _link_inserted(merged, new_ids)
+            left_id = merged[-1].item_id if merged else END_MARKER
+            merged.append(CrdtSequenceItem(next(new_ids), left_id, right_ids[position], 0, character.value))
+    pass_to(len(old_items))
     return merged
-
-
-def _link_inserted(items: list[CrdtSequenceItem[str | int]], new_ids: Iterator[CrdtId]) -> None:
-    """Give the inserted items, which have no IDs yet, their IDs and neighbours.
-
-    The tablet shows a format code only if it is newer than the characters on both sides and linked to them.
-    So text is linked to text, and to deleted items and format codes only where other items already are.
-    """
-    linked_ids = {linked_id for item in items for linked_id in (item.left_id, item.right_id)}
-    old_text_ids = {item.item_id for item in items if item.item_id and item.value and isinstance(item.value, str)}
-    inserted = [item for item in items if item.item_id is None]
-    text_before_codes = sorted(inserted, key=lambda item: isinstance(item.value, int))
-    for item in text_before_codes:
-        item.item_id = next(new_ids)
-
-    new_text_ids = {item.item_id for item in inserted if isinstance(item.value, str)}
-    new_code_ids = {item.item_id for item in inserted if isinstance(item.value, int)}
-    text_ids = old_text_ids | new_text_ids
-    _set_neighbours(items, new_text_ids, text_ids | linked_ids, old_text_ids | linked_ids)
-    _set_neighbours(items, new_code_ids, text_ids, text_ids)
-
-
-def _set_neighbours(
-    items: list[CrdtSequenceItem[str | int]], ids: set[CrdtId], left_ids: set[CrdtId], right_ids: set[CrdtId]
-) -> None:
-    """Link the items with these IDs to the nearest items allowed on their left and on their right."""
-    nearest_id = END_MARKER
-    for item in items:
-        if item.item_id in ids:
-            item.left_id = nearest_id
-        if item.item_id in left_ids:
-            nearest_id = item.item_id
-    nearest_id = END_MARKER
-    for item in reversed(items):
-        if item.item_id in ids:
-            item.right_id = nearest_id
-        if item.item_id in right_ids:
-            nearest_id = item.item_id
 
 
 def _deleted(item: CrdtSequenceItem[str | int]) -> CrdtSequenceItem[str]:
