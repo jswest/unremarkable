@@ -12,6 +12,7 @@ from difflib import SequenceMatcher
 from graphlib import TopologicalSorter
 from io import BytesIO
 from itertools import groupby, takewhile
+from typing import NamedTuple
 from uuid import UUID, uuid4
 
 from rmscene import (
@@ -76,6 +77,11 @@ INLINE_MARKUP = re.compile(
 )
 
 
+class Format(NamedTuple):
+    bold: bool = False
+    italic: bool = False
+
+
 @dataclass(frozen=True)
 class Span:
     text: str
@@ -96,12 +102,12 @@ class Paragraph:
 
 def markdown_to_paragraphs(markdown: str) -> list[Paragraph]:
     lines = markdown.split("\n")
-    frontmatter_length = _frontmatter_length(lines)
+    first_line_after_frontmatter = frontmatter_length(lines)
     paragraphs = []
     open_fence = None
     for line_number, line in enumerate(lines):
         fence = CODE_FENCE.match(line)
-        if line_number < frontmatter_length:
+        if line_number < first_line_after_frontmatter:
             paragraphs.append(_literal_paragraph(line))
         elif open_fence:
             paragraphs.append(_literal_paragraph(line))
@@ -239,16 +245,15 @@ def characters_to_paragraphs(
 ) -> list[Paragraph]:
     paragraph_ids = [END_MARKER]
     paragraph_spans = [[]]
-    bold = italic = False
+    text_format = Format()
     for character in characters:
         if isinstance(character.value, int):
-            bold = {BOLD_ON: True, BOLD_OFF: False}.get(character.value, bold)
-            italic = {ITALIC_ON: True, ITALIC_OFF: False}.get(character.value, italic)
+            text_format = apply_format_code(text_format, character.value)
         elif character.value == "\n":
             paragraph_ids.append(character.item_id)
             paragraph_spans.append([])
         else:
-            paragraph_spans[-1].append(Span(character.value, bold, italic))
+            paragraph_spans[-1].append(Span(character.value, *text_format))
 
     paragraphs = []
     for paragraph_id, spans in zip(paragraph_ids, paragraph_spans):
@@ -261,7 +266,26 @@ def characters_to_paragraphs(
     return paragraphs
 
 
-def _frontmatter_length(lines: list[str]) -> int:
+def apply_format_code(text_format: Format, code: int) -> Format:
+    changes = {
+        BOLD_ON: {"bold": True},
+        BOLD_OFF: {"bold": False},
+        ITALIC_ON: {"italic": True},
+        ITALIC_OFF: {"italic": False},
+    }
+    return text_format._replace(**changes.get(code, {}))
+
+
+def format_codes_between(old: Format, new: Format) -> list[int]:
+    codes = []
+    if new.bold != old.bold:
+        codes.append(BOLD_ON if new.bold else BOLD_OFF)
+    if new.italic != old.italic:
+        codes.append(ITALIC_ON if new.italic else ITALIC_OFF)
+    return codes
+
+
+def frontmatter_length(lines: list[str]) -> int:
     if lines[0] != "---" or "---" not in lines[1:]:
         return 0
     return lines.index("---", 1) + 1
@@ -398,13 +422,11 @@ def _build_text(paragraphs: list[Paragraph]) -> Text:
 
 def _text_values(spans: tuple[Span, ...]) -> list[str | int]:
     values = []
-    bold = italic = False
+    text_format = Format()
     for span in (*spans, Span("")):
-        if span.bold != bold:
-            values.append(BOLD_ON if span.bold else BOLD_OFF)
-        if span.italic != italic:
-            values.append(ITALIC_ON if span.italic else ITALIC_OFF)
+        span_format = Format(span.bold, span.italic)
+        values += format_codes_between(text_format, span_format)
         if span.text:
             values.append(span.text)
-        bold, italic = span.bold, span.italic
+        text_format = span_format
     return values
