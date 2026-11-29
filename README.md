@@ -1,53 +1,60 @@
 # unremarkable
 
-Two-way sync between Obsidian vaults and a reMarkable tablet over USB (SSH, developer mode).
+Two-way sync between Obsidian vaults and a reMarkable Paper Pro, over USB. Notes become native notebooks, PDFs come back annotated, and handwriting is transcribed by a local [Ollama](https://ollama.com) model.
 
-- `.md` notes become native typed notebooks on the tablet, and come back as edited Markdown.
-- `.pdf` files go over as PDFs and come back as annotated copies.
+## Install
 
-## The tablet
+Needs [uv](https://docs.astral.sh/uv/) and Ollama.
 
-It must be in developer mode (for SSH), plugged in over USB, with the USB web interface on and, for PDFs with markup, unlocked: they are exported through that interface, which is off until the passcode is entered. Handwriting is transcribed by a local [Ollama](https://ollama.com) model.
+```sh
+uv tool install git+https://github.com/jswest/unremarkable
+ollama pull qwen3.8:27b
+```
 
-## What `sync` does
+Update with `uv tool upgrade unremarkable`.
 
-- Each vault is mirrored as a folder on the tablet. A change on one side is copied to the other. Nothing is ever deleted on either side; a file missing from one is reported and left alone.
-- Notes are edited in place on the tablet, so ink stays with its words. If an edit removes the words ink belongs to, the old notebook is first copied into `_unremarkable` in the vault's tablet folder, which never syncs.
-- If a note changed on both sides, the Obsidian version wins and the tablet's is kept beside it as `Name (tablet conflict).md`, which the next sync sends to the tablet as a note of its own. With `--force-pull` the tablet's version replaces the Obsidian one and there is no copy.
-- Pen becomes text and pencil becomes a picture, after the paragraph they were drawn beside. You can correct the text; keep it on one line, with the `^ink-…` at its end. A note's frontmatter can override the modes with `unremarkable: {pen: image, pencil: ignore}`.
-- An Obsidian edit anywhere in a note can make the tablet show a `*` or `_` typed on it as formatting; the Markdown file keeps the characters.
-- A notebook created in the vault's tablet folder becomes a note. PDFs and books added there, and documents anywhere else, are ignored.
-- An annotated PDF comes back as a copy in `_unremarkable/`, with a `.md` of its highlights and typed note pages. If the original changes after that, it is sent as `Name (version 2)` and the annotated one is left alone.
-- An Obsidian edit to a notebook with typed text on no page, or on several, can't be sent. It is reported each time, and stays in the vault.
-- Files and folders listed in `.unremarked` at the vault's root (gitignore syntax) don't sync.
+## Set up the tablet (once)
 
-What was last synced is recorded on the tablet, so any computer can sync next. Make sure the vault is up to date on a computer before syncing from it: an out-of-date copy looks like an edit and overwrites the tablet's text. Don't edit on the tablet while a sync is running.
+1. Turn on developer mode. **This erases the tablet**, so back it up first.
+2. Turn on the USB web interface (Settings → Storage) and plug the tablet in.
+3. Make a key and install it. The password is on the tablet, under Settings → General → Help → About → Copyrights and licenses.
 
-## Config
+```sh
+ssh-keygen -t ed25519 -f ~/.ssh/id_remarkable -N ""
+cat ~/.ssh/id_remarkable.pub | ssh -o PubkeyAuthentication=no root@10.11.99.1 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys'
+```
 
-`~/.config/unremarkable/config.toml` (or pass `--config PATH`):
+## Configure
+
+`~/.config/unremarkable/config.toml`:
 
 ```toml
 ssh_key = "~/.ssh/id_remarkable"
-ollama_model = "qwen3.8:27b-mlx"
-tablet_host = "10.11.99.1"   # optional
-pen_mode = "text"            # optional: text | image | ignore
-pencil_mode = "image"        # optional: text | image | ignore
+ollama_model = "qwen3.8:27b"
 
 [[vaults]]
 path = "~/Notes/field-journal"
 tablet_folder = "Field Journal"
-
-[[vaults]]
-path = "~/Notes/recipes"
-tablet_folder = "Recipes"
 ```
 
-## Run
+Add a `[[vaults]]` block per vault. Optional: `tablet_host`, and `pen_mode` and `pencil_mode` (`text`, `image` or `ignore`). A note can override the modes in its frontmatter: `unremarkable: {pen: image}`. Paths in a `.unremarked` file at the vault's root (gitignore syntax) don't sync.
+
+## Use
+
+Plug the tablet in, then:
 
 ```sh
-uv sync
-uv run unremarkable sync
-uv run unremarkable sync --force-pull
-uv run unremarkable --config ./other.toml sync
+unremarkable sync
+unremarkable sync --force-pull   # where both sides changed, the tablet wins
 ```
+
+## What to expect
+
+- **Nothing is deleted** on either side. A file missing from one side is reported.
+- **Both sides changed:** Obsidian wins, and the tablet's version is kept as `Name (tablet conflict).md`.
+- **Ink:** pen becomes text and pencil a picture, after the paragraph it was drawn beside. You can correct the text; keep it on one line, ending in its `^ink-…`. If an edit removes the words ink belongs to, the old notebook is archived in `_unremarkable` on the tablet.
+- **PDFs:** the annotated copy and a `.md` of its highlights go in `_unremarkable/`. If the original changes later, it is sent as `Name (version 2)`. Every sync that writes to the tablet restarts its app; PDFs then can't be fetched until you enter the passcode, and are reported until they can.
+- **New on the tablet:** a notebook made in a vault's folder becomes a note. PDFs and books added there are ignored, as is everything outside vault folders.
+- **Can't be sent:** an Obsidian edit to a notebook with typed text on no page, or several. It is reported and stays in the vault.
+
+Before syncing from another computer, make sure its vault is up to date: an old copy looks like an edit and overwrites the tablet's text. Don't edit on either side during a sync. An Obsidian edit can make the tablet show a `*` or `_` you typed there as formatting; the Markdown keeps the characters.
