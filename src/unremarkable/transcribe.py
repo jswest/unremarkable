@@ -65,7 +65,7 @@ def transcribe_image(image: Image.Image, model: str) -> str:
     _refuse_cloud_model(model)
     png = io.BytesIO()
     image.save(png, format="PNG")
-    response = ollama.chat(
+    response = ollama.Client(host=OLLAMA_URL).chat(
         model=model,
         messages=[{"role": "user", "content": PROMPT, "images": [png.getvalue()]}],
         options={"temperature": 0},
