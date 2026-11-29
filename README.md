@@ -14,13 +14,14 @@ It must be in developer mode (for SSH), plugged in over USB, with the USB web in
 - Each vault is mirrored as a folder on the tablet. A change on one side is copied to the other. Nothing is ever deleted on either side; a file missing from one is reported and left alone.
 - Notes are edited in place on the tablet, so ink stays with its words. If an edit removes the words ink belongs to, the old notebook is first copied into `_unremarkable` in the vault's tablet folder, which never syncs.
 - If a note changed on both sides, the Obsidian version wins and the tablet's is kept beside it as `Name (tablet conflict).md`, which the next sync sends to the tablet as a note of its own. With `--force-pull` the tablet's version replaces the Obsidian one and there is no copy.
-- Pen becomes text and pencil becomes a picture, after the paragraph they were drawn beside. You can correct the text; keep the `^ink-…` at its end. A note's frontmatter can override the modes with `unremarkable: {pen: image, pencil: ignore}`.
+- Pen becomes text and pencil becomes a picture, after the paragraph they were drawn beside. You can correct the text; keep it on one line, with the `^ink-…` at its end. A note's frontmatter can override the modes with `unremarkable: {pen: image, pencil: ignore}`.
+- An Obsidian edit anywhere in a note can make the tablet show a `*` or `_` typed on it as formatting; the Markdown file keeps the characters.
 - A notebook created in the vault's tablet folder becomes a note. PDFs and books added there, and documents anywhere else, are ignored.
 - An annotated PDF comes back as a copy in `_unremarkable/`, with a `.md` of its highlights and typed note pages. If the original changes after that, it is sent as `Name (version 2)` and the annotated one is left alone.
 - An Obsidian edit to a notebook with typed text on no page, or on several, can't be sent. It is reported each time, and stays in the vault.
 - Files and folders listed in `.unremarked` at the vault's root (gitignore syntax) don't sync.
 
-What was last synced is recorded on the tablet, so any computer can sync next. Don't edit on the tablet while a sync is running.
+What was last synced is recorded on the tablet, so any computer can sync next. Make sure the vault is up to date on a computer before syncing from it: an out-of-date copy looks like an edit and overwrites the tablet's text. Don't edit on the tablet while a sync is running.
 
 ## Config
 
