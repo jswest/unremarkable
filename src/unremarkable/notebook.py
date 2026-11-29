@@ -309,7 +309,8 @@ def _wrap_inside_whitespace(markdown: str, delimiter: str) -> str:
 def _mark_highlights(paragraph: Paragraph, highlighted_texts: list[str]) -> Paragraph:
     characters = [Span(character, span.bold, span.italic) for span in paragraph.spans for character in span.text]
     insertions = []
-    for highlighted in set(highlighted_texts):
+    # A highlight outlives words that were edited away in Obsidian.
+    for highlighted in {text for text in highlighted_texts if text in paragraph.text}:
         start = paragraph.text.index(highlighted)
         end = start + len(highlighted)
         already_marked = paragraph.text[:start].endswith("==") and paragraph.text[end:].startswith("==")
