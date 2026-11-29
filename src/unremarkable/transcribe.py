@@ -1,6 +1,6 @@
 """Turn pen strokes into text with a local Ollama model, and place it in the Markdown after its paragraph.
 
-Each placed piece is a block: a blank line, then the text ending in ` ^ink-<id>`. A block is
+Each placed piece is a block: a blank line, then one line ending in ` ^ink-<id>`. A block is
 the only thing added to the Markdown, so strip_ink_blocks gives back exactly the note the notebook knows.
 """
 
@@ -17,6 +17,7 @@ import ollama
 from PIL import Image
 
 from unremarkable.ink import InkGroup, render_strokes
+from unremarkable.notebook import frontmatter_length
 from unremarkable.vault import GENERATED_FOLDER
 
 PROMPT = (
@@ -27,7 +28,7 @@ PROMPT = (
 )
 
 OLLAMA_URL = "http://localhost:11434"
-INK_ID = re.compile(r" \^(ink-[0-9a-f]+)$")
+INK_ID = re.compile(r" \^(ink-[0-9a-f]+)\s*$")
 
 
 @dataclass(frozen=True)
@@ -86,8 +87,7 @@ def transcribe_image(image: Image.Image, model: str) -> str:
         options={"temperature": 0},
         think=False,
     )
-    # Blank lines would end the block early
-    return re.sub(r"\n\s*\n", "\n", response.message.content.strip())
+    return re.sub(r"\s*\n\s*", "<br>", response.message.content.strip())
 
 
 def place_ink(
@@ -102,15 +102,20 @@ def place_ink(
     """Put a block after each paragraph that has pen or pencil ink, per the modes (text, image or ignore).
 
     A group's paragraph_index is a line of the Markdown without its blocks. Known blocks move to their
-    ink's line; ink with no paragraph leaves its block where it is, or puts a new one at the end.
+    ink's line; ink beside the frontmatter goes after it. Ink with no paragraph leaves its block where it is,
+    or puts a new one at the end.
     """
     modes = {"pen": pen_mode, "pencil": pencil_mode}
     plain_lines, blocks_after = _split_blocks(markdown)
+    last_frontmatter_line = frontmatter_length(plain_lines) - 1
     groups_by_slot: dict[tuple[int, int | None, str], list[InkGroup]] = {}
     for page_index, groups in enumerate(groups_by_page):
         for group in groups:
             if modes.get(group.tool, "ignore") != "ignore":
-                groups_by_slot.setdefault((page_index, group.paragraph_index, group.tool), []).append(group)
+                line_index = group.paragraph_index
+                if line_index is not None:
+                    line_index = max(line_index, last_frontmatter_line)
+                groups_by_slot.setdefault((page_index, line_index, group.tool), []).append(group)
     slots = [
         _Slot(tool, line_index, slot_groups, _strokes_hash(slot_groups))
         for (_, line_index, tool), slot_groups in groups_by_slot.items()
@@ -206,37 +211,18 @@ def _take_block(slot: _Slot, blocks_after: dict[int, list[_Block]], last_line: i
 def _split_blocks(markdown: str) -> tuple[list[str], dict[int, list[_Block]]]:
     """The Markdown without its blocks, and the blocks keyed by the index of the line they follow."""
     lines = markdown.split("\n")
-    if not markdown.startswith("\n\n"):
-        # A note of handwriting alone starts with a block after one empty line; blank lines there are easily deleted.
-        lines_without_blanks = markdown.lstrip("\n").split("\n")
-        if _block_end(["", *lines_without_blanks], 0):
-            lines = ["", "", *lines_without_blanks]
     plain_lines: list[str] = []
     blocks_after: dict[int, list[_Block]] = {}
-    index = 0
-    while index < len(lines):
-        end = _block_end(lines, index)
-        if end is None:
-            plain_lines.append(lines[index])
-            index += 1
+    for index, line in enumerate(lines):
+        ink_id = INK_ID.search(line)
+        if not ink_id:
+            plain_lines.append(line)
             continue
-        last_line = lines[end - 1]
-        text = "\n".join([*lines[index + 1 : end - 1], INK_ID.sub("", last_line)])
-        blocks_after.setdefault(len(plain_lines) - 1, []).append(_Block(INK_ID.search(last_line)[1], text))
-        index = end
-    return plain_lines, blocks_after
-
-
-def _block_end(lines: list[str], start: int) -> int | None:
-    """The line after the block whose leading blank line is at start, or None if no block starts there."""
-    if lines[start] != "":
-        return None
-    for index in range(start + 1, len(lines)):
-        if lines[index] == "":
-            return None
-        if INK_ID.search(lines[index]):
-            return index + 1
-    return None
+        if index > 0 and lines[index - 1] == "":
+            plain_lines.pop()
+        block = _Block(ink_id[1], line[: ink_id.start()])
+        blocks_after.setdefault(max(len(plain_lines) - 1, 0), []).append(block)
+    return plain_lines or [""], blocks_after
 
 
 def _join_blocks(plain_lines: list[str], blocks_after: dict[int, list[_Block]]) -> str:
