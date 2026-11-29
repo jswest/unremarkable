@@ -137,20 +137,15 @@ def paragraphs_to_markdown(paragraphs: list[Paragraph], previous_markdown: str =
 
 
 def page_to_paragraphs(rm_page: bytes, highlights: Iterable[tuple[int, str]] = ()) -> list[Paragraph]:
-    """Read a page's typed text, with each (paragraph_index, text) highlight marked as ==text==.
-
-    paragraph_index counts as rmscene's TextDocument does, which skips an empty first paragraph.
-    """
+    """Read a page's typed text, with each (paragraph_index, text) highlight marked as ==text==."""
     text = next((block.value for block in read_blocks(BytesIO(rm_page)) if isinstance(block, RootTextBlock)), None)
     if text is None:
         return []
 
-    characters = list(characters_in_order(text))
-    paragraphs = _characters_to_paragraphs(characters, text.styles)
-    skipped_by_rmscene = 1 if characters and characters[0].value == "\n" else 0
+    paragraphs = characters_to_paragraphs(list(characters_in_order(text)), text.styles)
     highlights_by_paragraph = {}
     for paragraph_index, highlighted in highlights:
-        highlights_by_paragraph.setdefault(paragraph_index + skipped_by_rmscene, []).append(highlighted)
+        highlights_by_paragraph.setdefault(paragraph_index, []).append(highlighted)
     for index, highlighted_texts in highlights_by_paragraph.items():
         paragraphs[index] = _mark_highlights(paragraphs[index], highlighted_texts)
     return paragraphs
@@ -239,6 +234,33 @@ def characters_in_order(text: Text) -> Iterator[CrdtSequenceItem[str | int]]:
         sorter.done(*ready_ids)
 
 
+def characters_to_paragraphs(
+    characters: list[CrdtSequenceItem[str | int]], styles: dict[CrdtId, LwwValue[ParagraphStyle]]
+) -> list[Paragraph]:
+    paragraph_ids = [END_MARKER]
+    paragraph_spans = [[]]
+    bold = italic = False
+    for character in characters:
+        if isinstance(character.value, int):
+            bold = {BOLD_ON: True, BOLD_OFF: False}.get(character.value, bold)
+            italic = {ITALIC_ON: True, ITALIC_OFF: False}.get(character.value, italic)
+        elif character.value == "\n":
+            paragraph_ids.append(character.item_id)
+            paragraph_spans.append([])
+        else:
+            paragraph_spans[-1].append(Span(character.value, bold, italic))
+
+    paragraphs = []
+    for paragraph_id, spans in zip(paragraph_ids, paragraph_spans):
+        style = styles[paragraph_id].value if paragraph_id in styles else ParagraphStyle.PLAIN
+        if style == ParagraphStyle.BOLD:
+            spans = [replace(span, bold=True) for span in spans]
+        if style not in DEFAULT_MARKERS:
+            style = ParagraphStyle.PLAIN
+        paragraphs.append(Paragraph(style, _merge_spans(spans)))
+    return paragraphs
+
+
 def _frontmatter_length(lines: list[str]) -> int:
     if lines[0] != "---" or "---" not in lines[1:]:
         return 0
@@ -325,33 +347,6 @@ def _mark_highlights(paragraph: Paragraph, highlighted_texts: list[str]) -> Para
     for position, mark in sorted(insertions, key=lambda insertion: insertion[0], reverse=True):
         characters.insert(position, mark)
     return replace(paragraph, spans=_merge_spans(characters))
-
-
-def _characters_to_paragraphs(
-    characters: list[CrdtSequenceItem[str | int]], styles: dict[CrdtId, LwwValue[ParagraphStyle]]
-) -> list[Paragraph]:
-    paragraph_ids = [END_MARKER]
-    paragraph_spans = [[]]
-    bold = italic = False
-    for character in characters:
-        if isinstance(character.value, int):
-            bold = {BOLD_ON: True, BOLD_OFF: False}.get(character.value, bold)
-            italic = {ITALIC_ON: True, ITALIC_OFF: False}.get(character.value, italic)
-        elif character.value == "\n":
-            paragraph_ids.append(character.item_id)
-            paragraph_spans.append([])
-        else:
-            paragraph_spans[-1].append(Span(character.value, bold, italic))
-
-    paragraphs = []
-    for paragraph_id, spans in zip(paragraph_ids, paragraph_spans):
-        style = styles[paragraph_id].value if paragraph_id in styles else ParagraphStyle.PLAIN
-        if style == ParagraphStyle.BOLD:
-            spans = [replace(span, bold=True) for span in spans]
-        if style not in DEFAULT_MARKERS:
-            style = ParagraphStyle.PLAIN
-        paragraphs.append(Paragraph(style, _merge_spans(spans)))
-    return paragraphs
 
 
 def _build_page(paragraphs: list[Paragraph], author_id: UUID) -> bytes:

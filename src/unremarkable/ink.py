@@ -7,8 +7,9 @@ from PIL import Image, ImageDraw
 from rmc.exporters.svg import TEXT_TOP_Y
 from rmc.exporters.writing_tools import RM_PALETTE
 from rmscene import SceneTree, read_tree
-from rmscene.scene_items import GlyphRange, Group, Line, ParagraphStyle, Pen, PenColor
-from rmscene.text import TextDocument
+from rmscene.scene_items import END_MARKER, GlyphRange, Group, Line, ParagraphStyle, Pen, PenColor
+
+from unremarkable.notebook import characters_in_order, characters_to_paragraphs
 
 PAGE_WIDTH = 1620
 PAGE_HEIGHT = 2160
@@ -69,27 +70,27 @@ def _layout_text(tree: SceneTree) -> tuple[list[float], list[str], dict]:
     if tree.root_text is None:
         return paragraph_bottoms, paragraph_texts, paragraph_of_char
     bottom = tree.root_text.pos_y + TEXT_TOP_Y
-    paragraphs = TextDocument.from_scene_item(tree.root_text).contents
-    for index, paragraph in enumerate(paragraphs):
-        bottom += LINE_HEIGHTS.get(paragraph.style.value, DEFAULT_LINE_HEIGHT)
+    characters = list(characters_in_order(tree.root_text))
+    for paragraph in characters_to_paragraphs(characters, tree.root_text.styles):
+        bottom += LINE_HEIGHTS.get(paragraph.style, DEFAULT_LINE_HEIGHT)
         paragraph_bottoms.append(bottom)
-        paragraph_texts.append(str(paragraph))
-        # A paragraph's start_id is the newline that ends the one before it, and ink beside that one anchors there.
-        paragraph_of_char[paragraph.start_id] = max(index - 1, 0)
-        for span in paragraph.contents:
-            for char_id in span.i:
-                paragraph_of_char[char_id] = index
+        paragraph_texts.append(paragraph.text)
+    paragraph_of_char[END_MARKER] = index = 0
+    for character in characters:
+        paragraph_of_char[character.item_id] = index
+        # Ink beside a paragraph anchors to the newline that ends it.
+        if character.value == "\n":
+            index += 1
     return paragraph_bottoms, paragraph_texts, paragraph_of_char
 
 
 def _collect(group: Group, origin, paragraph_of_char, paragraph_bottoms, page: Page) -> None:
     paragraph_index = None
     if group.anchor_id is not None:
-        paragraph_index = paragraph_of_char[group.anchor_id.value]
-        origin = (
-            origin[0] + group.anchor_origin_x.value,
-            origin[1] + paragraph_bottoms[paragraph_index],
-        )
+        # rmc knows of anchors that are no character's, which the tablet uses for ink outside the text.
+        paragraph_index = paragraph_of_char.get(group.anchor_id.value)
+        anchor_y = 0.0 if paragraph_index is None else paragraph_bottoms[paragraph_index]
+        origin = (origin[0] + group.anchor_origin_x.value, origin[1] + anchor_y)
 
     lines_by_tool: dict[str, list[Line]] = {}
     for child in group.children.values():
