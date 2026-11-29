@@ -7,8 +7,12 @@ import time
 import urllib.request
 import uuid
 from dataclasses import dataclass
+from itertools import count, islice, product
 from pathlib import Path
+from string import ascii_lowercase
 from typing import Callable
+
+from pypdf import PdfReader
 
 XOCHITL_DIR = "/home/root/.local/share/remarkable/xochitl"
 STAGING_DIR = "/home/root/.unremarkable-staging"
@@ -114,7 +118,8 @@ cd /; rm -rf {staging_dir}""",
         )
 
     def restart_xochitl(self) -> None:
-        self.run("systemctl restart xochitl", b"")
+        # systemd reboots the tablet on the fifth start in ten minutes unless the count is reset.
+        self.run("systemctl reset-failed xochitl && systemctl restart xochitl", b"")
 
     def read_state(self) -> bytes | None:
         state_path = shlex.quote(self.state_path)
@@ -161,11 +166,46 @@ def pdf_document_files(
 ) -> tuple[str, dict[str, bytes]]:
     """A PDF's files, keyed like notebook.create_notebook's. Pass `document_id` to replace a PDF."""
     document_id = document_id or str(uuid.uuid4())
+    page_count = len(PdfReader(io.BytesIO(pdf)).pages)
+    content = {
+        # Without a page list the tablet keeps the PDF in an older format.
+        "cPages": {
+            "lastOpened": {"timestamp": "0:0", "value": ""},
+            "original": {"timestamp": "1:1", "value": page_count},
+            "pages": [
+                {
+                    "id": str(uuid.uuid4()),
+                    "idx": {"timestamp": "1:2", "value": sort_key},
+                    "redir": {"timestamp": "1:2", "value": page_index},
+                }
+                for page_index, sort_key in enumerate(_page_sort_keys(page_count))
+            ],
+            "uuids": [{"first": str(uuid.uuid4()), "second": 1}],
+        },
+        "fileType": "pdf",
+        "formatVersion": 2,
+        "pageCount": page_count,
+    }
     return document_id, {
         f"{document_id}.pdf": pdf,
-        f"{document_id}.content": json.dumps({"fileType": "pdf"}).encode(),
+        f"{document_id}.content": json.dumps(content, indent=4).encode(),
         f"{document_id}.metadata": _metadata_bytes(visible_name, parent_id, "DocumentType"),
     }
+
+
+def pages_of(content: dict) -> list[dict]:
+    """A document's pages, without those deleted on the tablet, which it keeps in the list."""
+    return [page for page in content["cPages"]["pages"] if not page.get("deleted", {}).get("value")]
+
+
+def _page_sort_keys(page_count: int) -> list[str]:
+    """The tablet's own "ba", "bb", ..., with more letters where 26 pages aren't enough.
+
+    Keys are all of one length, so that there is room between any two for a page added on the tablet.
+    """
+    letter_count = next(length for length in count(1) if 26**length >= page_count)
+    letters = islice(product(ascii_lowercase, repeat=letter_count), page_count)
+    return ["b" + "".join(suffix) for suffix in letters]
 
 
 def _metadata_bytes(visible_name: str, parent_id: str, type: str) -> bytes:

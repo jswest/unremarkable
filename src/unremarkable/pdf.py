@@ -6,6 +6,7 @@ from rmscene.scene_items import GlyphRange, Text
 from rmscene.scene_tree import SceneTree
 from rmscene.text import TextDocument
 
+from unremarkable.tablet import pages_of
 from unremarkable.vault import GENERATED_FOLDER
 
 
@@ -46,9 +47,7 @@ def has_annotations(content_path: Path) -> bool:
 
 
 def _read_pages(content_path: Path) -> list[tuple[dict, SceneTree | None]]:
-    content = json.loads(content_path.read_text(encoding="utf-8"))
-    # A PDF this package wrote has no page list until the tablet first opens it.
-    pages = content["cPages"]["pages"] if "cPages" in content else []
+    pages = pages_of(json.loads(content_path.read_text(encoding="utf-8")))
     return [(page, _read_scene(content_path.with_suffix("") / f"{page['id']}.rm")) for page in pages]
 
 

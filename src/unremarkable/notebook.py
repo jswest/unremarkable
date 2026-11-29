@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from graphlib import TopologicalSorter
 from io import BytesIO
-from itertools import groupby, takewhile
+from itertools import count, groupby, takewhile
 from typing import NamedTuple
 from uuid import UUID, uuid4
 
@@ -102,24 +102,11 @@ class Paragraph:
 
 def markdown_to_paragraphs(markdown: str) -> list[Paragraph]:
     lines = markdown.split("\n")
-    first_line_after_frontmatter = frontmatter_length(lines)
-    paragraphs = []
-    open_fence = None
-    for line_number, line in enumerate(lines):
-        fence = CODE_FENCE.match(line)
-        if line_number < first_line_after_frontmatter:
-            paragraphs.append(_literal_paragraph(line))
-        elif open_fence:
-            paragraphs.append(_literal_paragraph(line))
-            closes_fence = line.strip().startswith(open_fence) and not line.strip().strip(open_fence[0])
-            if closes_fence:
-                open_fence = None
-        elif fence:
-            paragraphs.append(_literal_paragraph(line))
-            open_fence = fence[1]
-        else:
-            paragraphs.append(_parse_line(line))
-    return paragraphs
+    literal_lines = set(range(frontmatter_length(lines))).union(*code_blocks(lines))
+    return [
+        _literal_paragraph(line) if line_number in literal_lines else _parse_line(line)
+        for line_number, line in enumerate(lines)
+    ]
 
 
 def paragraphs_to_markdown(paragraphs: list[Paragraph], previous_markdown: str = "") -> str:
@@ -276,19 +263,39 @@ def apply_format_code(text_format: Format, code: int) -> Format:
     return text_format._replace(**changes.get(code, {}))
 
 
-def format_codes_between(old: Format, new: Format) -> list[int]:
-    codes = []
-    if new.bold != old.bold:
-        codes.append(BOLD_ON if new.bold else BOLD_OFF)
-    if new.italic != old.italic:
-        codes.append(ITALIC_ON if new.italic else ITALIC_OFF)
-    return codes
+def format_spans(formats: list[Format]) -> Iterator[tuple[int, int, int]]:
+    """Each stretch of bold or italic characters: its on code (the off code is one more), start and end."""
+    for on_code, is_formatted in (
+        (BOLD_ON, [text_format.bold for text_format in formats]),
+        (ITALIC_ON, [text_format.italic for text_format in formats]),
+    ):
+        position = 0
+        for formatted, run in groupby(is_formatted):
+            start = position
+            position += len(list(run))
+            if formatted:
+                yield on_code, start, position
 
 
 def frontmatter_length(lines: list[str]) -> int:
     if lines[0] != "---" or "---" not in lines[1:]:
         return 0
     return lines.index("---", 1) + 1
+
+
+def code_blocks(lines: list[str]) -> Iterator[range]:
+    """The line numbers of each fenced code block, fences included."""
+    start = None
+    for line_number in range(frontmatter_length(lines), len(lines)):
+        line = lines[line_number]
+        fence = CODE_FENCE.match(line)
+        if start is None and fence:
+            start, open_fence = line_number, fence[1]
+        elif start is not None and line.strip().startswith(open_fence) and not line.strip().strip(open_fence[0]):
+            yield range(start, line_number + 1)
+            start = None
+    if start is not None:
+        yield range(start, len(lines))
 
 
 def _literal_paragraph(line: str) -> Paragraph:
@@ -401,32 +408,36 @@ def _scene_info() -> SceneInfo:
 
 
 def _build_text(paragraphs: list[Paragraph]) -> Text:
-    items = []
-    paragraph_ids = []
-    next_number = 16
-    last_id = END_MARKER
-    for index, paragraph in enumerate(paragraphs):
-        is_first = index == 0
-        paragraph_ids.append(END_MARKER if is_first else CrdtId(1, next_number))
-        for value in ([] if is_first else ["\n"]) + _text_values(paragraph.spans):
-            items.append(CrdtSequenceItem(CrdtId(1, next_number), last_id, END_MARKER, 0, value))
-            next_number += len(value) if isinstance(value, str) else 1
-            last_id = CrdtId(1, next_number - 1)
+    text = "\n".join(paragraph.text for paragraph in paragraphs)
+    formats = []
+    for paragraph in paragraphs:
+        formats += [Format(span.bold, span.italic) for span in paragraph.spans for _ in span.text]
+        formats.append(Format())  # the newline
 
+    first_number = 16
+    new_numbers = count(first_number + len(text))
+
+    def character_id(position: int) -> CrdtId:
+        return CrdtId(1, first_number + position) if 0 <= position < len(text) else END_MARKER
+
+    # The tablet shows a span only if its codes are newer than the text, linked to the characters on both sides,
+    # and numbered one after the other.
+    codes = []
+    for on_code, start, end in format_spans(formats):
+        for position, code in ((start, on_code), (end, on_code + 1)):
+            code_id = CrdtId(1, next(new_numbers))
+            item = CrdtSequenceItem(code_id, character_id(position - 1), character_id(position), 0, code)
+            codes.append((position, item))
+    run_starts = sorted({0, *(position for position, _ in codes)} - {len(text)})
+    runs = [
+        (start, CrdtSequenceItem(character_id(start), character_id(start - 1), END_MARKER, 0, text[start:end]))
+        for start, end in zip(run_starts, [*run_starts[1:], len(text)])
+    ]
+    items = [item for _, item in sorted(codes + runs, key=lambda positioned: positioned[0])]
+
+    newline_ids = [character_id(position) for position, character in enumerate(text) if character == "\n"]
     styles = {
-        paragraph_id: LwwValue(CrdtId(1, timestamp), paragraph.style)
-        for timestamp, (paragraph_id, paragraph) in enumerate(zip(paragraph_ids, paragraphs), start=next_number)
+        paragraph_id: LwwValue(CrdtId(1, next(new_numbers)), paragraph.style)
+        for paragraph_id, paragraph in zip([END_MARKER, *newline_ids], paragraphs)
     }
     return Text(CrdtSequence(items), styles, pos_x=-TEXT_WIDTH / 2, pos_y=TEXT_TOP, width=TEXT_WIDTH)
-
-
-def _text_values(spans: tuple[Span, ...]) -> list[str | int]:
-    values = []
-    text_format = Format()
-    for span in (*spans, Span("")):
-        span_format = Format(span.bold, span.italic)
-        values += format_codes_between(text_format, span_format)
-        if span.text:
-            values.append(span.text)
-        text_format = span_format
-    return values

@@ -17,7 +17,7 @@ import ollama
 from PIL import Image
 
 from unremarkable.ink import InkGroup, render_strokes
-from unremarkable.notebook import frontmatter_length
+from unremarkable.notebook import code_blocks, frontmatter_length
 from unremarkable.vault import GENERATED_FOLDER
 
 PROMPT = (
@@ -87,22 +87,19 @@ def place_ink(
     """Put a block after each paragraph that has pen or pencil ink, per the modes (text, image or ignore).
 
     A group's paragraph_index is a line of the Markdown without its blocks. Known blocks move to their
-    ink's line; ink beside the frontmatter goes after it. Ink with no paragraph leaves its block where it is,
-    or puts a new one at the end.
+    ink's line; ink beside the frontmatter, a table or a code block goes after it. Ink with no paragraph leaves
+    its block where it is, or puts a new one at the end.
     """
     modes = {"pen": pen_mode, "pencil": pencil_mode}
     plain_lines, blocks_after = _split_blocks(markdown)
-    last_frontmatter_line = frontmatter_length(plain_lines) - 1
+    last_lines = _last_lines(plain_lines)
     groups_by_slot: dict[tuple[int, int | None, str], list[InkGroup]] = {}
     for page_index, groups in enumerate(groups_by_page):
         for group in groups:
             if modes.get(group.tool, "ignore") != "ignore":
-                line_index = group.paragraph_index
-                if line_index is not None:
-                    line_index = max(line_index, last_frontmatter_line)
-                groups_by_slot.setdefault((page_index, line_index, group.tool), []).append(group)
+                groups_by_slot.setdefault((page_index, group.paragraph_index, group.tool), []).append(group)
     slots = [
-        _Slot(tool, line_index, slot_groups, _block_id(slot_groups))
+        _Slot(tool, last_lines.get(line_index, line_index), slot_groups, _block_id(slot_groups))
         for (_, line_index, tool), slot_groups in groups_by_slot.items()
     ]
     current_ids = {slot.block_id for slot in slots}
@@ -167,6 +164,23 @@ def _show_model(model: str) -> dict:
     without_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with without_proxy.open(request) as response:
         return json.load(response)
+
+
+def _last_lines(lines: list[str]) -> dict[int, int]:
+    """Where an ink block beside each line must go to not break the frontmatter, table or code block it is in.
+
+    A block just above a table would break it too, being part of the same paragraph.
+    """
+    is_row = [line.lstrip().startswith("|") for line in lines] + [False]
+    last_lines = {}
+    for line_index in reversed(range(len(lines))):
+        if is_row[line_index + 1]:
+            last_lines[line_index] = last_lines[line_index + 1]
+        elif is_row[line_index]:
+            last_lines[line_index] = line_index
+    for literal_lines in (range(frontmatter_length(lines)), *code_blocks(lines)):
+        last_lines.update(dict.fromkeys(literal_lines, literal_lines.stop - 1))
+    return last_lines
 
 
 def _block_id(groups: list[InkGroup]) -> str:

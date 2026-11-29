@@ -8,6 +8,7 @@ from datetime import datetime
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError, URLError
 
 from unremarkable import ink
 from unremarkable.config import Config, Vault
@@ -21,7 +22,7 @@ from unremarkable.notebook import (
 from unremarkable.notebook_edit import edit_page
 from unremarkable.pdf import has_annotations, write_annotated_pdf
 from unremarkable.state import NoteRecord, PdfRecord, State, VaultState, dump_state, load_state
-from unremarkable.tablet import Entry, Tablet, pdf_document_files
+from unremarkable.tablet import Entry, Tablet, pages_of, pdf_document_files
 from unremarkable.transcribe import InkRecord, carry_ink_blocks, place_ink, strip_ink_blocks
 from unremarkable.vault import GENERATED_FOLDER, VaultFile, read_overrides, scan_vault
 
@@ -317,7 +318,13 @@ class VaultSync:
         annotated = has_annotations(content_path)
         annotations_hash = _annotations_hash(pulled)
         if annotated and annotations_hash != record.annotations_hash:
-            exported = self.tablet.export_pdf(entry.id)
+            try:
+                exported = self.tablet.export_pdf(entry.id)
+            except HTTPError:
+                raise
+            except URLError:
+                self._report(path, "not updated: unlock the tablet and turn on its USB web interface")
+                return
             write_annotated_pdf(self.vault.path, path.with_stem(record.copy_stem), exported, content_path)
             self._report(path, "annotated copy updated from the tablet")
 
@@ -411,7 +418,7 @@ class VaultSync:
 
     def _read_notebook(self, document_id: str) -> Notebook:
         pages = []
-        for page in self._read_content(document_id)["cPages"]["pages"]:
+        for page in pages_of(self._read_content(document_id)):
             rm_path = self._pull(document_id) / document_id / f"{page['id']}.rm"
             if rm_path.exists():
                 page_ink = ink.read_page(rm_path)
