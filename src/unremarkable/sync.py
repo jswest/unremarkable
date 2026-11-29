@@ -182,7 +182,7 @@ class VaultSync:
                 self._write_conflict_copy(path, tablet_version)
             edited_notebook = self._push_text(path, document_id, notebook, vault_text)
             if edited_notebook is None:
-                self._keep_edit_pending(path, document_id, notebook, markdown, record)
+                self._keep_edit_pending(path, document_id, notebook, markdown, tablet_version, record)
                 return
             notebook = edited_notebook
         self._finish_note(path, document_id, notebook, markdown, new_text, record)
@@ -207,7 +207,13 @@ class VaultSync:
         self.state.notes[path.as_posix()] = NoteRecord(document_id, modified, markdown, notebook.text, ink_records)
 
     def _keep_edit_pending(
-        self, path: Path, document_id: str, notebook: Notebook, markdown: str, record: NoteRecord | None
+        self,
+        path: Path,
+        document_id: str,
+        notebook: Notebook,
+        markdown: str,
+        tablet_version: str,
+        record: NoteRecord | None,
     ) -> None:
         """Take the notebook's ink, but leave the vault's edit looking unsynced."""
         self._report(path, "edit not sent: only a notebook with typed text on exactly one page can be edited")
@@ -216,9 +222,8 @@ class VaultSync:
             self._write_note(path, new_markdown)
             self._report(path, "updated from the tablet")
         modified = self.documents[document_id].modified
-        synced_markdown = record.markdown if record else notebook.text
         self.state.notes[path.as_posix()] = NoteRecord(
-            document_id, modified, synced_markdown, notebook.text, ink_records
+            document_id, modified, tablet_version, notebook.text, ink_records
         )
 
     def _place_ink(
