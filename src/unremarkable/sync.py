@@ -8,6 +8,7 @@ from datetime import datetime
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError, URLError
 
 from unremarkable import ink
 from unremarkable.config import Config, Vault
@@ -317,7 +318,13 @@ class VaultSync:
         annotated = has_annotations(content_path)
         annotations_hash = _annotations_hash(pulled)
         if annotated and annotations_hash != record.annotations_hash:
-            exported = self.tablet.export_pdf(entry.id)
+            try:
+                exported = self.tablet.export_pdf(entry.id)
+            except HTTPError:
+                raise
+            except URLError:
+                self._report(path, "not updated: unlock the tablet and turn on its USB web interface")
+                return
             write_annotated_pdf(self.vault.path, path.with_stem(record.copy_stem), exported, content_path)
             self._report(path, "annotated copy updated from the tablet")
 

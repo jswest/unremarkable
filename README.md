@@ -7,7 +7,7 @@ Two-way sync between Obsidian vaults and a reMarkable tablet over USB (SSH, deve
 
 ## The tablet
 
-It must be in developer mode (for SSH), plugged in over USB, with the USB web interface on, which annotated PDFs are exported through. Handwriting is transcribed by a local [Ollama](https://ollama.com) model.
+It must be in developer mode (for SSH), plugged in over USB, with the USB web interface on and, for PDFs with markup, unlocked: they are exported through that interface, which is off until the passcode is entered. Handwriting is transcribed by a local [Ollama](https://ollama.com) model.
 
 ## What `sync` does
 
