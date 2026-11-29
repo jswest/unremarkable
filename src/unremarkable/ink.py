@@ -50,47 +50,53 @@ def tool_of(pen: Pen) -> str:
 def read_page(rm_path: Path) -> Page:
     with open(rm_path, "rb") as rm_file:
         tree = read_tree(rm_file)
-    paragraph_tops, paragraph_of_char = _layout_text(tree)
+    paragraph_bottoms, paragraph_texts, paragraph_of_char = _layout_text(tree)
     page = Page()
-    _collect(tree.root, (0.0, 0.0), paragraph_of_char, paragraph_tops, page)
+    _collect(tree.root, (0.0, 0.0), paragraph_of_char, paragraph_bottoms, page)
+    if paragraph_texts:  # highlights on a PDF page have no typed paragraph
+        page.highlights = [
+            (_paragraph_of_highlight(glyph_range, paragraph_texts, paragraph_bottoms), glyph_range.text)
+            for glyph_range in page.glyph_ranges
+        ]
     return page
 
 
-def _layout_text(tree: SceneTree) -> tuple[list[float], dict]:
-    """Estimate each paragraph's top y, and map every character ID to its paragraph."""
-    paragraph_tops: list[float] = []
+def _layout_text(tree: SceneTree) -> tuple[list[float], list[str], dict]:
+    """Estimate each paragraph's bottom y (which ink is drawn relative to), and map every character ID to its paragraph."""
+    paragraph_bottoms: list[float] = []
+    paragraph_texts: list[str] = []
     paragraph_of_char: dict = {}
     if tree.root_text is None:
-        return paragraph_tops, paragraph_of_char
-    top = tree.root_text.pos_y + TEXT_TOP_Y
+        return paragraph_bottoms, paragraph_texts, paragraph_of_char
+    bottom = tree.root_text.pos_y + TEXT_TOP_Y
     paragraphs = TextDocument.from_scene_item(tree.root_text).contents
     for index, paragraph in enumerate(paragraphs):
-        paragraph_tops.append(top)
-        paragraph_of_char[paragraph.start_id] = index
+        bottom += LINE_HEIGHTS.get(paragraph.style.value, DEFAULT_LINE_HEIGHT)
+        paragraph_bottoms.append(bottom)
+        paragraph_texts.append(str(paragraph))
+        # A paragraph's start_id is the newline that ends the one before it, and ink beside that one anchors there.
+        paragraph_of_char[paragraph.start_id] = max(index - 1, 0)
         for span in paragraph.contents:
             for char_id in span.i:
                 paragraph_of_char[char_id] = index
-        top += LINE_HEIGHTS.get(paragraph.style.value, DEFAULT_LINE_HEIGHT)
-    return paragraph_tops, paragraph_of_char
+    return paragraph_bottoms, paragraph_texts, paragraph_of_char
 
 
-def _collect(group: Group, origin, paragraph_of_char, paragraph_tops, page: Page) -> None:
+def _collect(group: Group, origin, paragraph_of_char, paragraph_bottoms, page: Page) -> None:
     paragraph_index = None
     if group.anchor_id is not None:
         paragraph_index = paragraph_of_char[group.anchor_id.value]
         origin = (
             origin[0] + group.anchor_origin_x.value,
-            origin[1] + paragraph_tops[paragraph_index],
+            origin[1] + paragraph_bottoms[paragraph_index],
         )
 
     lines_by_tool: dict[str, list[Line]] = {}
     for child in group.children.values():
         if isinstance(child, Group):
-            _collect(child, origin, paragraph_of_char, paragraph_tops, page)
+            _collect(child, origin, paragraph_of_char, paragraph_bottoms, page)
         elif isinstance(child, GlyphRange):
             page.glyph_ranges.append(child)
-            if paragraph_tops:  # highlights on a PDF page have no typed paragraph
-                page.highlights.append((_paragraph_at(child.rectangles[0], paragraph_tops), child.text))
         elif isinstance(child, Line) and child.tool not in ERASERS:
             lines_by_tool.setdefault(tool_of(child.tool), []).append(child)
 
@@ -98,10 +104,16 @@ def _collect(group: Group, origin, paragraph_of_char, paragraph_tops, page: Page
         page.groups.append(InkGroup(tool, paragraph_index, origin, lines))
 
 
-def _paragraph_at(rectangle, paragraph_tops: list[float]) -> int:
-    """The paragraph whose estimated lines contain the rectangle's vertical center."""
+def _paragraph_of_highlight(glyph_range: GlyphRange, paragraph_texts: list[str], paragraph_bottoms: list[float]) -> int:
+    """The paragraph containing the highlighted words; where several do, the nearest, since wrapped lines shift the estimate."""
+    rectangle = glyph_range.rectangles[0]
     center_y = rectangle.y + rectangle.h / 2
-    return max(i for i, top in enumerate(paragraph_tops) if top <= center_y)
+
+    def mismatch_then_distance(index: int) -> tuple[bool, float]:
+        paragraph_middle = paragraph_bottoms[index] - DEFAULT_LINE_HEIGHT / 2
+        return glyph_range.text not in paragraph_texts[index], abs(paragraph_middle - center_y)
+
+    return min(range(len(paragraph_texts)), key=mismatch_then_distance)
 
 
 def render_strokes(groups: list[InkGroup]) -> Image.Image:
