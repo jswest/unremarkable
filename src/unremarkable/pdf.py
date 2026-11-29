@@ -6,7 +6,7 @@ from rmscene.scene_items import GlyphRange, Text
 from rmscene.scene_tree import SceneTree
 from rmscene.text import TextDocument
 
-GENERATED_FOLDER = "_unremarkable"
+from unremarkable.vault import GENERATED_FOLDER
 
 
 def write_annotated_pdf(vault_path: Path, pdf_path: Path, exported_pdf: bytes, content_path: Path) -> None:
