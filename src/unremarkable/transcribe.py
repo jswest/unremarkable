@@ -1,6 +1,6 @@
 """Turn pen strokes into text with a local Ollama model, and place it in the Markdown after its paragraph.
 
-Each placed piece is a block: a blank line, then the text ending in ` ^ink-<id>`. A block is
+Each placed piece is a block: a blank line, then one line ending in ` ^ink-<id>`. A block is
 the only thing added to the Markdown, so strip_ink_blocks gives back exactly the note the notebook knows.
 """
 
@@ -9,7 +9,7 @@ import io
 import json
 import re
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -17,6 +17,7 @@ import ollama
 from PIL import Image
 
 from unremarkable.ink import InkGroup, render_strokes
+from unremarkable.notebook import frontmatter_length
 from unremarkable.vault import GENERATED_FOLDER
 
 PROMPT = (
@@ -27,7 +28,7 @@ PROMPT = (
 )
 
 OLLAMA_URL = "http://localhost:11434"
-INK_ID = re.compile(r" \^(ink-[0-9a-f]+)$")
+INK_ID = re.compile(r" \^(ink-[0-9a-f]+)\s*$")
 
 
 @dataclass(frozen=True)
@@ -35,25 +36,14 @@ class InkRecord:
     """What was last written for one block; the engine stores these, keyed by block ID."""
 
     tool: str
-    strokes_hash: str
     text: str
-
-
-@dataclass
-class InkConflict:
-    """Strokes changed after a hand correction: the corrected block stays, beside the new transcription."""
-
-    corrected_block_id: str
-    corrected_text: str
-    new_block_id: str
-    new_text: str
 
 
 @dataclass
 class InkPlacement:
     markdown: str
     records: dict[str, InkRecord]
-    conflicts: list[InkConflict] = field(default_factory=list)
+    conflicts: list[str]  # IDs of blocks corrected by hand whose strokes then changed; kept beside the new ones
 
 
 @dataclass
@@ -69,25 +59,20 @@ class _Slot:
     tool: str
     line_index: int | None
     groups: list[InkGroup]
-    strokes_hash: str
-
-    @property
-    def block_id(self) -> str:
-        return f"ink-{self.strokes_hash[:8]}"
+    block_id: str
 
 
 def transcribe_image(image: Image.Image, model: str) -> str:
     _refuse_cloud_model(model)
     png = io.BytesIO()
     image.save(png, format="PNG")
-    response = ollama.Client(host=OLLAMA_URL).chat(
+    response = ollama.Client(host=OLLAMA_URL, trust_env=False).chat(
         model=model,
         messages=[{"role": "user", "content": PROMPT, "images": [png.getvalue()]}],
         options={"temperature": 0},
         think=False,
     )
-    # Blank lines would end the block early
-    return re.sub(r"\n\s*\n", "\n", response.message.content.strip())
+    return re.sub(r"\s*\n\s*", "<br>", response.message.content.strip())
 
 
 def place_ink(
@@ -102,17 +87,22 @@ def place_ink(
     """Put a block after each paragraph that has pen or pencil ink, per the modes (text, image or ignore).
 
     A group's paragraph_index is a line of the Markdown without its blocks. Known blocks move to their
-    ink's line; ink with no paragraph leaves its block where it is, or puts a new one at the end.
+    ink's line; ink beside the frontmatter goes after it. Ink with no paragraph leaves its block where it is,
+    or puts a new one at the end.
     """
     modes = {"pen": pen_mode, "pencil": pencil_mode}
     plain_lines, blocks_after = _split_blocks(markdown)
+    last_frontmatter_line = frontmatter_length(plain_lines) - 1
     groups_by_slot: dict[tuple[int, int | None, str], list[InkGroup]] = {}
     for page_index, groups in enumerate(groups_by_page):
         for group in groups:
             if modes.get(group.tool, "ignore") != "ignore":
-                groups_by_slot.setdefault((page_index, group.paragraph_index, group.tool), []).append(group)
+                line_index = group.paragraph_index
+                if line_index is not None:
+                    line_index = max(line_index, last_frontmatter_line)
+                groups_by_slot.setdefault((page_index, line_index, group.tool), []).append(group)
     slots = [
-        _Slot(tool, line_index, slot_groups, _strokes_hash(slot_groups))
+        _Slot(tool, line_index, slot_groups, _block_id(slot_groups))
         for (_, line_index, tool), slot_groups in groups_by_slot.items()
     ]
     current_ids = {slot.block_id for slot in slots}
@@ -137,14 +127,14 @@ def place_ink(
                 text = transcribe_image(render_strokes(slot.groups), model)
             current = _Block(slot.block_id, text)
             blocks.insert(blocks.index(outdated[-1]) + 1 if outdated else len(blocks), current)
-            records[slot.block_id] = InkRecord(slot.tool, slot.strokes_hash, text)
+            records[slot.block_id] = InkRecord(slot.tool, text)
 
         for block in outdated:
             if block.text == records[block.id].text:
                 blocks.remove(block)
                 del records[block.id]
             else:
-                conflicts.append(InkConflict(block.id, block.text, current.id, current.text))
+                conflicts.append(block.id)
     return InkPlacement(_join_blocks(plain_lines, blocks_after), records, conflicts)
 
 
@@ -174,16 +164,17 @@ def _show_model(model: str) -> dict:
     request = urllib.request.Request(
         f"{OLLAMA_URL}/api/show", json.dumps({"model": model}).encode(), {"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(request) as response:
+    without_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with without_proxy.open(request) as response:
         return json.load(response)
 
 
-def _strokes_hash(groups: list[InkGroup]) -> str:
+def _block_id(groups: list[InkGroup]) -> str:
     digest = hashlib.sha256()
     for group in groups:
         for line in group.lines:
             digest.update(repr([(round(point.x, 1), round(point.y, 1)) for point in line.points]).encode())
-    return digest.hexdigest()
+    return f"ink-{digest.hexdigest()[:8]}"
 
 
 def _take_block(slot: _Slot, blocks_after: dict[int, list[_Block]], last_line: int) -> _Block | None:
@@ -205,37 +196,18 @@ def _take_block(slot: _Slot, blocks_after: dict[int, list[_Block]], last_line: i
 def _split_blocks(markdown: str) -> tuple[list[str], dict[int, list[_Block]]]:
     """The Markdown without its blocks, and the blocks keyed by the index of the line they follow."""
     lines = markdown.split("\n")
-    if not markdown.startswith("\n\n"):
-        # A note of handwriting alone starts with a block after one empty line; blank lines there are easily deleted.
-        lines_without_blanks = markdown.lstrip("\n").split("\n")
-        if _block_end(["", *lines_without_blanks], 0):
-            lines = ["", "", *lines_without_blanks]
     plain_lines: list[str] = []
     blocks_after: dict[int, list[_Block]] = {}
-    index = 0
-    while index < len(lines):
-        end = _block_end(lines, index)
-        if end is None:
-            plain_lines.append(lines[index])
-            index += 1
+    for index, line in enumerate(lines):
+        ink_id = INK_ID.search(line)
+        if not ink_id:
+            plain_lines.append(line)
             continue
-        last_line = lines[end - 1]
-        text = "\n".join([*lines[index + 1 : end - 1], INK_ID.sub("", last_line)])
-        blocks_after.setdefault(len(plain_lines) - 1, []).append(_Block(INK_ID.search(last_line)[1], text))
-        index = end
-    return plain_lines, blocks_after
-
-
-def _block_end(lines: list[str], start: int) -> int | None:
-    """The line after the block whose leading blank line is at start, or None if no block starts there."""
-    if lines[start] != "":
-        return None
-    for index in range(start + 1, len(lines)):
-        if lines[index] == "":
-            return None
-        if INK_ID.search(lines[index]):
-            return index + 1
-    return None
+        if index > 0 and lines[index - 1] == "":
+            plain_lines.pop()
+        block = _Block(ink_id[1], line[: ink_id.start()])
+        blocks_after.setdefault(max(len(plain_lines) - 1, 0), []).append(block)
+    return plain_lines or [""], blocks_after
 
 
 def _join_blocks(plain_lines: list[str], blocks_after: dict[int, list[_Block]]) -> str:

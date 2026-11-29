@@ -5,7 +5,6 @@ from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from io import BytesIO
 from itertools import count, groupby
-from typing import NamedTuple
 
 from rmscene import (
     AuthorIdsBlock,
@@ -25,20 +24,14 @@ from rmscene.scene_items import END_MARKER, ParagraphStyle
 from rmscene.text import expand_text_item
 
 from unremarkable.notebook import (
-    BOLD_OFF,
-    BOLD_ON,
-    ITALIC_OFF,
-    ITALIC_ON,
+    Format,
     Paragraph,
+    apply_format_code,
     characters_in_order,
+    format_codes_between,
     markdown_to_paragraphs,
     page_to_paragraphs,
 )
-
-
-class Format(NamedTuple):
-    bold: bool = False
-    italic: bool = False
 
 
 @dataclass(frozen=True)
@@ -132,7 +125,7 @@ def _lines_of_characters(
     text_format = Format()
     for item in items:
         if isinstance(item.value, int):
-            text_format = _apply_format_code(text_format, item.value)
+            text_format = apply_format_code(text_format, item.value)
         elif item.value:
             stored_lines[-1].append(Character(item.value, text_format, item))
             if item.value == "\n":
@@ -146,16 +139,6 @@ def _lines_of_characters(
             line.append(stored_line.pop(0) if is_stored else Character(shown_value, Format()))
         lines.append(line + stored_line)
     return lines
-
-
-def _apply_format_code(text_format: Format, code: int) -> Format:
-    changes = {
-        BOLD_ON: {"bold": True},
-        BOLD_OFF: {"bold": False},
-        ITALIC_ON: {"italic": True},
-        ITALIC_OFF: {"italic": False},
-    }
-    return text_format._replace(**changes.get(code, {}))
 
 
 def _paragraph_ids(items: list[CrdtSequenceItem[str | int]]) -> list[CrdtId]:
@@ -236,7 +219,7 @@ def _merge(
             format_after_passed = text_format
             for item in passed:
                 if isinstance(item.value, int):
-                    format_after_passed = _apply_format_code(format_after_passed, item.value)
+                    format_after_passed = apply_format_code(format_after_passed, item.value)
             keeps_format_codes = format_after_passed == character.format
             if keeps_format_codes:
                 text_format = character.format
@@ -244,10 +227,8 @@ def _merge(
                 is_kept = isinstance(item.value, int) and keeps_format_codes
                 merged.append(item if is_kept else _deleted(item))
 
-        if character.format.bold != text_format.bold:
-            insert(BOLD_ON if character.format.bold else BOLD_OFF)
-        if character.format.italic != text_format.italic:
-            insert(ITALIC_ON if character.format.italic else ITALIC_OFF)
+        for code in format_codes_between(text_format, character.format):
+            insert(code)
         text_format = character.format
 
         if character.item:

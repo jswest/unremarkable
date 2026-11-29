@@ -16,11 +16,9 @@ class VaultFile:
     relative_path: Path
     kind: str
     content_hash: str
-    pen_mode: str
-    pencil_mode: str
 
 
-def scan_vault(vault_path: Path, pen_mode: str, pencil_mode: str) -> list[VaultFile]:
+def scan_vault(vault_path: Path) -> list[VaultFile]:
     ignore_file = vault_path / IGNORE_FILE
     ignored = pathspec.PathSpec.from_lines(
         "gitwildmatch", ignore_file.read_text().splitlines() if ignore_file.exists() else []
@@ -36,18 +34,11 @@ def scan_vault(vault_path: Path, pen_mode: str, pencil_mode: str) -> list[VaultF
             if relative_path.suffix not in SYNCED_SUFFIXES or ignored.match_file(relative_path):
                 continue
             content = (vault_path / relative_path).read_bytes()
-            file_pen_mode, file_pencil_mode = pen_mode, pencil_mode
-            if relative_path.suffix == ".md":
-                overrides = read_overrides(content.decode())
-                file_pen_mode = overrides.get("pen", pen_mode)
-                file_pencil_mode = overrides.get("pencil", pencil_mode)
             vault_files.append(
                 VaultFile(
                     relative_path=relative_path,
                     kind=relative_path.suffix,
                     content_hash=hashlib.sha256(content).hexdigest(),
-                    pen_mode=file_pen_mode,
-                    pencil_mode=file_pencil_mode,
                 )
             )
     return vault_files
@@ -60,7 +51,10 @@ def read_overrides(markdown: str) -> dict:
     if not closed:
         return {}
     try:
-        return (yaml.safe_load(frontmatter) or {}).get("unremarkable") or {}
-    except yaml.YAMLError:
-        # Obsidian users write frontmatter like `title: foo: bar`; sync with defaults
+        properties = yaml.safe_load(frontmatter)
+    except (yaml.YAMLError, ValueError):
+        # Obsidian users write frontmatter like `title: foo: bar` or an impossible date; sync with defaults
         return {}
+    # A note can also just start with a `---` rule
+    overrides = properties.get("unremarkable") if isinstance(properties, dict) else None
+    return overrides if isinstance(overrides, dict) else {}

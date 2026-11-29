@@ -78,15 +78,16 @@ def sync(config: Config, tablet: Tablet, force_pull: bool = False) -> list[Outco
     state: State = load_state(stored_state) if stored_state else {}
     entries = tablet.list_entries()
     vault_syncs = []
-    with TemporaryDirectory() as pulled_dir:
-        for vault in config.vaults:
-            vault_state = state.setdefault(vault.tablet_folder, VaultState())
-            vault_sync = VaultSync(config, vault, vault_state, tablet, entries, Path(pulled_dir), force_pull)
-            vault_sync.run()
-            vault_syncs.append(vault_sync)
-
-    if any(vault_sync.needs_restart for vault_sync in vault_syncs):
-        tablet.restart_xochitl()
+    try:
+        with TemporaryDirectory() as pulled_dir:
+            for vault in config.vaults:
+                vault_state = state.setdefault(vault.tablet_folder, VaultState())
+                vault_sync = VaultSync(config, vault, vault_state, tablet, entries, Path(pulled_dir), force_pull)
+                vault_syncs.append(vault_sync)
+                vault_sync.run()
+    finally:
+        if any(vault_sync.needs_restart for vault_sync in vault_syncs):
+            tablet.restart_xochitl()
     # Last, so that after a crash the next sync compares both sides again instead of trusting a half-finished one.
     new_state = dump_state(state)
     if new_state != stored_state:
@@ -131,7 +132,7 @@ class VaultSync:
         }
 
     def run(self) -> None:
-        vault_files = scan_vault(self.vault.path, self.config.pen_mode, self.config.pencil_mode)
+        vault_files = scan_vault(self.vault.path)
         for vault_file in vault_files:
             if vault_file.kind == ".md":
                 self._sync_note(vault_file.relative_path)
@@ -181,7 +182,7 @@ class VaultSync:
                 self._write_conflict_copy(path, tablet_version)
             edited_notebook = self._push_text(path, document_id, notebook, vault_text)
             if edited_notebook is None:
-                self._keep_edit_pending(path, document_id, notebook, markdown, record)
+                self._keep_edit_pending(path, document_id, notebook, markdown, tablet_version, record)
                 return
             notebook = edited_notebook
         self._finish_note(path, document_id, notebook, markdown, new_text, record)
@@ -206,7 +207,13 @@ class VaultSync:
         self.state.notes[path.as_posix()] = NoteRecord(document_id, modified, markdown, notebook.text, ink_records)
 
     def _keep_edit_pending(
-        self, path: Path, document_id: str, notebook: Notebook, markdown: str, record: NoteRecord | None
+        self,
+        path: Path,
+        document_id: str,
+        notebook: Notebook,
+        markdown: str,
+        tablet_version: str,
+        record: NoteRecord | None,
     ) -> None:
         """Take the notebook's ink, but leave the vault's edit looking unsynced."""
         self._report(path, "edit not sent: only a notebook with typed text on exactly one page can be edited")
@@ -215,9 +222,8 @@ class VaultSync:
             self._write_note(path, new_markdown)
             self._report(path, "updated from the tablet")
         modified = self.documents[document_id].modified
-        synced_markdown = record.markdown if record else notebook.text
         self.state.notes[path.as_posix()] = NoteRecord(
-            document_id, modified, synced_markdown, notebook.text, ink_records
+            document_id, modified, tablet_version, notebook.text, ink_records
         )
 
     def _place_ink(
@@ -233,8 +239,8 @@ class VaultSync:
             record.ink if record else {},
             self.vault.path,
         )
-        for conflict in placement.conflicts:
-            self._report(path, f"handwriting changed after you corrected ^{conflict.corrected_block_id}; kept both")
+        for block_id in placement.conflicts:
+            self._report(path, f"handwriting changed after you corrected ^{block_id}; kept both")
         return placement.markdown, placement.records
 
     def _create_notebook(self, path: Path, markdown: str) -> None:
@@ -293,7 +299,7 @@ class VaultSync:
         pdf = (self.vault.path / path).read_bytes()
         record = self.state.pdfs.get(path.as_posix())
         if record is None:
-            record = self._claim_pdf(path, pdf)
+            record = self._claim_pdf(vault_file)
             if record is None:
                 self._create_pdf(path, pdf, vault_file.content_hash, path.stem)
                 return
@@ -354,22 +360,23 @@ class VaultSync:
                 return document_id
         return None
 
-    def _claim_pdf(self, path: Path, pdf: bytes) -> PdfRecord | None:
+    def _claim_pdf(self, vault_file: VaultFile) -> PdfRecord | None:
         """A tablet PDF that an earlier sync sent but didn't record."""
         for document_id, file_type in self.unclaimed_types.items():
-            if file_type == "pdf" and self.document_folders[document_id] == path.parent:
-                if (self._pull(document_id) / f"{document_id}.pdf").read_bytes() == pdf:
+            if file_type == "pdf" and self.document_folders[document_id] == vault_file.relative_path.parent:
+                pdf = (self._pull(document_id) / f"{document_id}.pdf").read_bytes()
+                if hashlib.sha256(pdf).hexdigest() == vault_file.content_hash:
                     del self.unclaimed_types[document_id]
                     self.needs_restart = True
                     copy_stem = _file_name(self.documents[document_id].name)
-                    return PdfRecord(document_id, 0, hashlib.sha256(pdf).hexdigest(), "", copy_stem)
+                    return PdfRecord(document_id, 0, vault_file.content_hash, "", copy_stem)
         return None
 
     def _report_missing_from_vault(self, vault_paths: set[str]) -> None:
         for records in (self.state.notes, self.state.pdfs):
             for path in [path for path in records if path not in vault_paths]:
                 if records[path].document_id in self.documents:
-                    self._report(path, "missing from the vault (deleted, moved or ignored); left on the tablet")
+                    self._report(Path(path), "missing from the vault (deleted, moved or ignored); left on the tablet")
                 else:
                     del records[path]
 
@@ -424,11 +431,11 @@ class VaultSync:
     def _unused_path(self, path: Path) -> Path:
         numbered = (path.with_stem(f"{path.stem} {number}") for number in count(2))
         candidate = path
-        while (self.vault.path / candidate).exists():
+        while (self.vault.path / candidate).exists() or candidate.as_posix() in self.state.notes:
             candidate = next(numbered)
         return candidate
 
-    def _report(self, path: Path | str, what: str) -> None:
+    def _report(self, path: Path, what: str) -> None:
         self.outcomes.append(Outcome(self.vault.tablet_folder, str(path), what))
 
 
