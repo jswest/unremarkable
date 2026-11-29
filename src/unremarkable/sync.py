@@ -131,7 +131,7 @@ class VaultSync:
         }
 
     def run(self) -> None:
-        vault_files = scan_vault(self.vault.path, self.config.pen_mode, self.config.pencil_mode)
+        vault_files = scan_vault(self.vault.path)
         for vault_file in vault_files:
             if vault_file.kind == ".md":
                 self._sync_note(vault_file.relative_path)
