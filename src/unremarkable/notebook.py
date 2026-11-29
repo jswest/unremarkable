@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from graphlib import TopologicalSorter
 from io import BytesIO
-from itertools import groupby, takewhile
+from itertools import count, groupby, takewhile
 from typing import NamedTuple
 from uuid import UUID, uuid4
 
@@ -102,24 +102,11 @@ class Paragraph:
 
 def markdown_to_paragraphs(markdown: str) -> list[Paragraph]:
     lines = markdown.split("\n")
-    first_line_after_frontmatter = frontmatter_length(lines)
-    paragraphs = []
-    open_fence = None
-    for line_number, line in enumerate(lines):
-        fence = CODE_FENCE.match(line)
-        if line_number < first_line_after_frontmatter:
-            paragraphs.append(_literal_paragraph(line))
-        elif open_fence:
-            paragraphs.append(_literal_paragraph(line))
-            closes_fence = line.strip().startswith(open_fence) and not line.strip().strip(open_fence[0])
-            if closes_fence:
-                open_fence = None
-        elif fence:
-            paragraphs.append(_literal_paragraph(line))
-            open_fence = fence[1]
-        else:
-            paragraphs.append(_parse_line(line))
-    return paragraphs
+    literal_lines = set(range(frontmatter_length(lines))).union(*code_blocks(lines))
+    return [
+        _literal_paragraph(line) if line_number in literal_lines else _parse_line(line)
+        for line_number, line in enumerate(lines)
+    ]
 
 
 def paragraphs_to_markdown(paragraphs: list[Paragraph], previous_markdown: str = "") -> str:
@@ -291,6 +278,21 @@ def frontmatter_length(lines: list[str]) -> int:
     return lines.index("---", 1) + 1
 
 
+def code_blocks(lines: list[str]) -> Iterator[range]:
+    """The line numbers of each fenced code block, fences included."""
+    start = None
+    for line_number in range(frontmatter_length(lines), len(lines)):
+        line = lines[line_number]
+        fence = CODE_FENCE.match(line)
+        if start is None and fence:
+            start, open_fence = line_number, fence[1]
+        elif start is not None and line.strip().startswith(open_fence) and not line.strip().strip(open_fence[0]):
+            yield range(start, line_number + 1)
+            start = None
+    if start is not None:
+        yield range(start, len(lines))
+
+
 def _literal_paragraph(line: str) -> Paragraph:
     return Paragraph(ParagraphStyle.PLAIN, _merge_spans([Span(line)]))
 
@@ -401,21 +403,33 @@ def _scene_info() -> SceneInfo:
 
 
 def _build_text(paragraphs: list[Paragraph]) -> Text:
-    items = []
-    paragraph_ids = []
-    next_number = 16
-    last_id = END_MARKER
-    for index, paragraph in enumerate(paragraphs):
-        is_first = index == 0
-        paragraph_ids.append(END_MARKER if is_first else CrdtId(1, next_number))
-        for value in ([] if is_first else ["\n"]) + _text_values(paragraph.spans):
-            items.append(CrdtSequenceItem(CrdtId(1, next_number), last_id, END_MARKER, 0, value))
-            next_number += len(value) if isinstance(value, str) else 1
-            last_id = CrdtId(1, next_number - 1)
+    spans = []
+    for paragraph in paragraphs:
+        spans += [Span("\n"), *paragraph.spans]
+    values = _text_values(_merge_spans(spans[1:]))
+    text = "".join(value for value in values if isinstance(value, str))
 
+    first_number = 16
+    new_numbers = count(first_number + len(text))
+
+    def character_id(position: int) -> CrdtId:
+        return CrdtId(1, first_number + position) if 0 <= position < len(text) else END_MARKER
+
+    # The tablet shows a format code only if it is newer than the characters on both sides and is linked to them.
+    items = []
+    position = 0
+    for value in values:
+        left_id = character_id(position - 1)
+        if isinstance(value, int):
+            items.append(CrdtSequenceItem(CrdtId(1, next(new_numbers)), left_id, character_id(position), 0, value))
+        else:
+            items.append(CrdtSequenceItem(character_id(position), left_id, END_MARKER, 0, value))
+            position += len(value)
+
+    newline_ids = [character_id(position) for position, character in enumerate(text) if character == "\n"]
     styles = {
-        paragraph_id: LwwValue(CrdtId(1, timestamp), paragraph.style)
-        for timestamp, (paragraph_id, paragraph) in enumerate(zip(paragraph_ids, paragraphs), start=next_number)
+        paragraph_id: LwwValue(CrdtId(1, next(new_numbers)), paragraph.style)
+        for paragraph_id, paragraph in zip([END_MARKER, *newline_ids], paragraphs)
     }
     return Text(CrdtSequence(items), styles, pos_x=-TEXT_WIDTH / 2, pos_y=TEXT_TOP, width=TEXT_WIDTH)
 
