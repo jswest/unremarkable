@@ -10,6 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
 
+from pypdf.errors import PyPdfError
+
 from unremarkable import ink
 from unremarkable.config import Config, Vault
 from unremarkable.notebook import (
@@ -138,7 +140,10 @@ class VaultSync:
             if vault_file.kind == ".md":
                 self._sync_note(vault_file.relative_path)
             else:
-                self._sync_pdf(vault_file)
+                try:
+                    self._sync_pdf(vault_file)
+                except PyPdfError:
+                    self._report(vault_file.relative_path, "not sent: the PDF is damaged or needs a password")
         self._report_missing_from_vault({vault_file.relative_path.as_posix() for vault_file in vault_files})
         for document_id, file_type in self.unclaimed_types.items():
             if file_type == "notebook":
@@ -329,8 +334,8 @@ class VaultSync:
             self._report(path, "annotated copy updated from the tablet")
 
         if vault_changed and annotated:
-            self.state.set_aside.append(entry.id)
             self._create_pdf(path, pdf, vault_file.content_hash, self._next_version_name(path))
+            self.state.set_aside.append(entry.id)
         elif vault_changed:
             _, files = pdf_document_files(pdf, entry.name, entry.parent_id, entry.id)
             self._write_document(files)
