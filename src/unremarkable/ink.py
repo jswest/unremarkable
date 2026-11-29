@@ -7,16 +7,14 @@ from PIL import Image, ImageDraw
 from rmc.exporters.svg import TEXT_TOP_Y
 from rmc.exporters.writing_tools import RM_PALETTE
 from rmscene import SceneTree, read_tree
-from rmscene.scene_items import END_MARKER, GlyphRange, Group, Line, ParagraphStyle, Pen, PenColor
+from rmscene.scene_items import END_MARKER, GlyphRange, Group, Line, ParagraphStyle, Pen, PenColor, Point
 
 from unremarkable.notebook import characters_in_order, characters_to_paragraphs
 
-PAGE_WIDTH = 1620
-PAGE_HEIGHT = 2160
 DEFAULT_LINE_HEIGHT = 70
 # rmc's table (made on a reMarkable 2) has 35 for list items; the Paper Pro's tablet render spaces them 70 apart
 LINE_HEIGHTS = {ParagraphStyle.HEADING: 150}
-CROP_PADDING = 24
+PADDING = 24
 
 PENCILS = {Pen.PENCIL_1, Pen.PENCIL_2, Pen.MECHANICAL_PENCIL_1, Pen.MECHANICAL_PENCIL_2}
 HIGHLIGHTERS = {Pen.HIGHLIGHTER_1, Pen.HIGHLIGHTER_2}
@@ -118,43 +116,24 @@ def _paragraph_of_highlight(glyph_range: GlyphRange, paragraph_texts: list[str],
 
 
 def render_strokes(groups: list[InkGroup]) -> Image.Image:
-    """Draw the groups on white, cropped to their content."""
-    canvas = Image.new("RGB", (PAGE_WIDTH, PAGE_HEIGHT), "white")
-    _draw_groups(ImageDraw.Draw(canvas, "RGBA"), groups)
+    """Draw the groups on white, on an image just big enough for them."""
     x_values, y_values = zip(*(
         _page_point(group, point)
         for group in groups for line in group.lines for point in line.points
     ))
-    return canvas.crop((
-        int(min(x_values)) - CROP_PADDING, int(min(y_values)) - CROP_PADDING,
-        int(max(x_values)) + CROP_PADDING, int(max(y_values)) + CROP_PADDING,
-    ))
-
-
-def render_page(page: Page) -> Image.Image:
-    """Draw every stroke and snapped highlight at the page's own size."""
-    canvas = Image.new("RGB", (PAGE_WIDTH, PAGE_HEIGHT), "white")
-    draw = ImageDraw.Draw(canvas, "RGBA")
-    for glyph_range in page.glyph_ranges:
-        color = (*RM_PALETTE[glyph_range.color], 110)
-        for r in glyph_range.rectangles:
-            x = r.x + PAGE_WIDTH / 2
-            draw.rectangle((x, r.y, x + r.w, r.y + r.h), fill=color)
-    _draw_groups(draw, page.groups)
-    return canvas
-
-
-def _page_point(group: InkGroup, point) -> tuple[float, float]:
-    return group.offset[0] + point.x + PAGE_WIDTH / 2, group.offset[1] + point.y
-
-
-def _draw_groups(draw: ImageDraw.ImageDraw, groups: list[InkGroup]) -> None:
+    left, top = int(min(x_values)) - PADDING, int(min(y_values)) - PADDING
+    size = (int(max(x_values)) + PADDING - left, int(max(y_values)) + PADDING - top)
+    image = Image.new("RGB", size, "white")
+    draw = ImageDraw.Draw(image)
     for group in groups:
         for line in group.lines:
-            rgb = RM_PALETTE.get(line.color, RM_PALETTE[PenColor.BLACK])
+            color = RM_PALETTE.get(line.color, RM_PALETTE[PenColor.BLACK])
             if group.tool == "pencil":
-                rgb = tuple((channel + 255 * 2) // 3 for channel in rgb)
-            alpha = 90 if group.tool == "highlighter" else 255
-            points = [_page_point(group, p) for p in line.points]
-            width = max(2, round(line.points[0].width / 3))
-            draw.line(points, fill=(*rgb, alpha), width=width, joint="curve")
+                color = tuple((channel + 255 * 2) // 3 for channel in color)
+            points = [(x - left, y - top) for x, y in (_page_point(group, point) for point in line.points)]
+            draw.line(points, fill=color, width=max(2, round(line.points[0].width / 3)), joint="curve")
+    return image
+
+
+def _page_point(group: InkGroup, point: Point) -> tuple[float, float]:
+    return group.offset[0] + point.x, group.offset[1] + point.y
