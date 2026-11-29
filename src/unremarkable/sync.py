@@ -22,7 +22,7 @@ from unremarkable.notebook import (
 from unremarkable.notebook_edit import edit_page
 from unremarkable.pdf import has_annotations, write_annotated_pdf
 from unremarkable.state import NoteRecord, PdfRecord, State, VaultState, dump_state, load_state
-from unremarkable.tablet import Entry, Tablet, pdf_document_files
+from unremarkable.tablet import Entry, Tablet, pages_of, pdf_document_files
 from unremarkable.transcribe import InkRecord, carry_ink_blocks, place_ink, strip_ink_blocks
 from unremarkable.vault import GENERATED_FOLDER, VaultFile, read_overrides, scan_vault
 
@@ -418,7 +418,7 @@ class VaultSync:
 
     def _read_notebook(self, document_id: str) -> Notebook:
         pages = []
-        for page in self._read_content(document_id)["cPages"]["pages"]:
+        for page in pages_of(self._read_content(document_id)):
             rm_path = self._pull(document_id) / document_id / f"{page['id']}.rm"
             if rm_path.exists():
                 page_ink = ink.read_page(rm_path)

@@ -193,6 +193,11 @@ def pdf_document_files(
     }
 
 
+def pages_of(content: dict) -> list[dict]:
+    """A document's pages, without those deleted on the tablet, which it keeps in the list."""
+    return [page for page in content["cPages"]["pages"] if not page.get("deleted", {}).get("value")]
+
+
 def _page_sort_keys(page_count: int) -> list[str]:
     """The tablet's own "ba", "bb", ..., with more letters where 26 pages aren't enough.
 
