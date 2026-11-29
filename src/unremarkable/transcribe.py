@@ -167,11 +167,17 @@ def _show_model(model: str) -> dict:
 
 
 def _last_lines(lines: list[str]) -> dict[int, int]:
-    """The last line of the frontmatter, table or code block each line is in, which an ink block would break."""
+    """Where an ink block beside each line must go to not break the frontmatter, table or code block it is in.
+
+    A block just above a table would break it too, being part of the same paragraph.
+    """
+    is_row = [line.lstrip().startswith("|") for line in lines] + [False]
     last_lines = {}
     for line_index in reversed(range(len(lines))):
-        if lines[line_index].lstrip().startswith("|"):
-            last_lines[line_index] = last_lines.get(line_index + 1, line_index)
+        if is_row[line_index + 1]:
+            last_lines[line_index] = last_lines[line_index + 1]
+        elif is_row[line_index]:
+            last_lines[line_index] = line_index
     for literal_lines in (range(frontmatter_length(lines)), *code_blocks(lines)):
         last_lines.update(dict.fromkeys(literal_lines, literal_lines.stop - 1))
     return last_lines
